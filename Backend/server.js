@@ -6,12 +6,15 @@ import cors from "cors";
 import cookieParser from "cookie-parser"; // 1. Import cookie-parser
 import { Server } from "socket.io";
 import connectDB from "./Config/db.js";
+import ensureAdmin from "./Config/ensureAdmin.js"; // demo admin bootstrap
 import userRoutes from "./routes/userRoutes.js";
 import sessionRoutes from "./routes/sessionRoutes.js";
+import adminRoutes from "./routes/adminRoutes.js";
 import { notFound, errorHandler } from "./middleware/errorMiddleware.js";
 
 dotenv.config();
 connectDB();
+ensureAdmin(); 
 
 const app = express();
 const server = http.createServer(app);
@@ -48,6 +51,7 @@ app.get("/", (req, res) => {
 
 app.use("/api/users", userRoutes);
 app.use("/api/sessions", sessionRoutes);
+app.use("/api/admin", adminRoutes);
 
 io.on("connection", (socket) => {
     console.log(`A user Connected ${socket.id}`);

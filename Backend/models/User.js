@@ -28,6 +28,14 @@ const userSchema=mongoose.Schema({
         type:String,
         default:"MERN Stack Developer"
     },
+    // Account role: drives UI + access (admin vs candidate).
+    // NEVER accepted from the client body in register/login/update/Google.
+    // Candidates are created by default; admins are seeded via scripts/seedAdmin.js.
+    role:{
+        type:String,
+        enum:["candidate","admin"],
+        default:"candidate"
+    },
 },{
     timestamps:true
 })

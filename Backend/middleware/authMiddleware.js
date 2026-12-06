@@ -35,4 +35,14 @@ const protect = asyncHandler(async (req, res, next) => {
     }
 });
 
-export { protect };
+// Role-based access control. Usage: router.use(protect, authorize("admin"))
+// 403 if the authenticated user's role is not in the allowed list.
+const authorize = (...roles) => asyncHandler(async (req, res, next) => {
+    if (!req.user || !roles.includes(req.user.role)) {
+        res.status(403);
+        throw new Error(`Forbidden: requires one of [${roles.join(", ")}].`);
+    }
+    next();
+});
+
+export { protect, authorize };

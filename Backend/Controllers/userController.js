@@ -23,12 +23,14 @@ const sendToken = (user, statusCode, res) => {
         name: user.name,
         email: user.email,
         preferredRole: user.preferredRole,
+        role: user.role, // exposed so frontend can route admin vs candidate
         // Token body mein bhi bhej rahe hain for backward compatibility
         token: token, 
     });
 };
 
 const registerUser = asyncHandler(async (req, res) => {
+    // role is intentionally NOT accepted from req.body: new sign-ups are always "candidate".
     const { name, email, password } = req.body;
     if (!name || !email || !password) {
         res.status(400);
@@ -79,6 +81,7 @@ const googleLogin = asyncHandler(async (req, res) => {
             await user.save();
         }
     } else {
+        // New Google users are candidates by default; role is never taken from the client.
         user = await User.create({ name, email, googleId, password: null });
     }
     sendToken(user, 200, res);
@@ -91,6 +94,7 @@ const getUserProfile = asyncHandler(async (req, res) => {
             name: req.user.name,
             email: req.user.email,
             preferredRole: req.user.preferredRole,
+            role: req.user.role,
         });
     } else {
         res.status(404);
@@ -101,6 +105,7 @@ const getUserProfile = asyncHandler(async (req, res) => {
 const updateUserProfile = asyncHandler(async (req, res) => {
     const user = await User.findById(req.user._id);
     if (user) {
+        // role is intentionally NOT editable here (admins are seeded, not self-promoted).
         user.name = req.body.name || user.name;
         user.email = req.body.email || user.email;
         user.preferredRole = req.body.preferredRole || user.preferredRole;
