@@ -17,6 +17,7 @@ const Register = () => {
   const dispatch = useDispatch()
 
   const { user, isLoading, isError, isSuccess, message } = useSelector((state) => state.auth)
+  const homePath = user?.role === 'tpo' ? '/tpo' : user?.profileCompleted ? '/student' : '/student/profile';
 
   useEffect(() => {
     if (isError) {
@@ -25,13 +26,13 @@ const Register = () => {
     }
     if (isSuccess) {
       toast.success('User Registered Successfully')
-      navigate('/')
+      navigate(homePath)
       dispatch(reset())
     }
     if (user && !isSuccess) {
-      navigate('/')
+      navigate(homePath)
     }
-  }, [user, isError, isSuccess, message, navigate, dispatch])
+  }, [user, homePath, isError, isSuccess, message, navigate, dispatch])
 
   const onChange = (e) => {
     setFormData((prevState) => ({

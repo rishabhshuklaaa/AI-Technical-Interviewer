@@ -35,7 +35,7 @@ const protect = asyncHandler(async (req, res, next) => {
     }
 });
 
-// Role-based access control. Usage: router.use(protect, authorize("admin"))
+// Role-based access control. Usage: router.use(protect, authorize("tpo"))
 // 403 if the authenticated user's role is not in the allowed list.
 const authorize = (...roles) => asyncHandler(async (req, res, next) => {
     if (!req.user || !roles.includes(req.user.role)) {

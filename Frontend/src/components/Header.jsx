@@ -10,6 +10,7 @@ const Header = () => {
 
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const { user } = useSelector((state) => state.auth);
+  const homePath = user?.role === 'tpo' ? '/tpo' : '/student';
 
   const onLogout = () => {
     dispatch(logout());
@@ -42,8 +43,8 @@ const Header = () => {
           <nav className="hidden md:flex items-center space-x-8">
             {user ? (
               <>
-              <Link to="/" className={`text-[11px] font-black uppercase tracking-[0.2em] transition-all ${isActive('/') ? 'text-teal-400' : 'text-white/60 hover:text-white'}`}>Dashboard</Link>
-              <Link to="/profile" className={`p-2 rounded-xl transition-all duration-300 ${isActive('/profile') ? 'bg-teal-500/20 text-teal-400' : 'text-white/60 hover:text-white hover:bg-white/5'}`}title="Profile Settings">
+              <Link to={homePath} className={`text-[11px] font-black uppercase tracking-[0.2em] transition-all ${isActive(homePath) ? 'text-teal-400' : 'text-white/60 hover:text-white'}`}>{user.role === 'tpo' ? 'TPO Portal' : 'Dashboard'}</Link>
+              {user.role === 'student' && <Link to="/profile" className={`p-2 rounded-xl transition-all duration-300 ${isActive('/profile') ? 'bg-teal-500/20 text-teal-400' : 'text-white/60 hover:text-white hover:bg-white/5'}`}title="Profile Settings">
               <svg 
                     className={`w-5 h-5 ${isActive('/profile') ? 'animate-[spin_4s_linear_infinite]' : ''}`} 
                     fill="none" 
@@ -60,7 +61,7 @@ const Header = () => {
                     strokeWidth="2" 
                     d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
               </svg>
-          </Link>
+          </Link>}
                 <div className="flex items-center space-x-3 bg-white/5 px-4 py-2 rounded-full border border-white/10">
                   <div className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse shadow-[0_0_10px_#22c55e]"></div>
                   <span className="text-[10px] font-black text-white/80 uppercase tracking-widest">{user?.name ? user.name.split(' ')[0] : 'User'}</span>
@@ -103,8 +104,8 @@ const Header = () => {
                     <span className="text-sm font-black uppercase tracking-widest text-white">{user.name}</span>
                     <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse shadow-[0_0_10px_#22c55e]"></div>
                   </div>
-                  <Link to="/" onClick={() => setIsMenuOpen(false)} className={`block text-lg font-black uppercase tracking-[0.2em] ${isActive('/') ? 'text-teal-400' : 'text-white/60'}`}>Dashboard</Link>
-                  <Link to="/profile" onClick={() => setIsMenuOpen(false)} className={`block text-lg font-black uppercase tracking-[0.2em] ${isActive('/profile') ? 'text-teal-400' : 'text-white/60'}`}>Profile</Link>
+                  <Link to={homePath} onClick={() => setIsMenuOpen(false)} className={`block text-lg font-black uppercase tracking-[0.2em] ${isActive(homePath) ? 'text-teal-400' : 'text-white/60'}`}>{user.role === 'tpo' ? 'TPO Portal' : 'Dashboard'}</Link>
+                  {user.role === 'student' && <Link to="/profile" onClick={() => setIsMenuOpen(false)} className={`block text-lg font-black uppercase tracking-[0.2em] ${isActive('/profile') ? 'text-teal-400' : 'text-white/60'}`}>Profile</Link>}
                   <button onClick={onLogout} className="w-full bg-rose-500 text-white py-4 rounded-2xl font-black uppercase tracking-widest">Logout</button>
                 </>
               ) : (

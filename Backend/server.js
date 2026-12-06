@@ -6,10 +6,12 @@ import cors from "cors";
 import cookieParser from "cookie-parser"; // 1. Import cookie-parser
 import { Server } from "socket.io";
 import connectDB from "./Config/db.js";
-import ensureAdmin from "./Config/ensureAdmin.js"; // demo admin bootstrap
+import ensureAdmin from "./Config/ensureAdmin.js";
 import userRoutes from "./routes/userRoutes.js";
 import sessionRoutes from "./routes/sessionRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
+import tpoRoutes from "./routes/tpoRoutes.js";
+import jwt from "jsonwebtoken";
 import { notFound, errorHandler } from "./middleware/errorMiddleware.js";
 
 dotenv.config();
@@ -28,7 +30,7 @@ const io = new Server(server, {
         origin: allowedOrigin,
         methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
         credentials: true,
-        allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
     }
 });
 
@@ -52,10 +54,23 @@ app.get("/", (req, res) => {
 app.use("/api/users", userRoutes);
 app.use("/api/sessions", sessionRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/tpo", tpoRoutes);
+
+io.use((socket, next) => {
+    const token = socket.handshake.auth?.token;
+    if (!token) return next(new Error("Not authorized, no token found."));
+    try {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        socket.data.userId = decoded.id;
+        next();
+    } catch {
+        next(new Error("Not authorized, token failed."));
+    }
+});
 
 io.on("connection", (socket) => {
     console.log(`A user Connected ${socket.id}`);
-    const userId = socket.handshake.query.userId;
+    const userId = socket.data.userId;
     if (userId) {
         socket.join(userId);
         console.log(`User ${socket.id} joined room: ${userId}`);

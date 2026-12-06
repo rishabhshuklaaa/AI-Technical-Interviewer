@@ -1,0 +1,14 @@
+export const departments = ["CSE", "IT", "AI/ML", "ECE", "Mechanical", "Civil", "Electrical", "BBA", "MBA", "Others"];
+export const jobCategories = ["Software Development", "AI/ML & Data Science", "Core Engineering", "Business & Management", "Sales & Marketing", "HR & Operations", "General / Graduate Trainee"];
+export const jobRolesByCategory = {
+  "Software Development": ["Software Engineer", "Full Stack Developer", "Backend Developer", "Frontend Developer"],
+  "AI/ML & Data Science": ["AI Engineer", "Data Analyst", "Data Scientist"],
+  "Core Engineering": ["Mechanical Engineer", "Civil Engineer", "Electrical Engineer", "Electronics Engineer"],
+  "Business & Management": ["Business Analyst", "Operations Manager"],
+  "Sales & Marketing": ["Business Development Executive", "Digital Marketing Executive"],
+  "HR & Operations": ["HR Executive", "Operations Executive"],
+  "General / Graduate Trainee": ["Graduate Trainee"],
+};
+export const interviewerDesignations = ["HR Manager", "Talent Acquisition Manager", "Technical Recruiter", "Senior Software Engineer", "Senior Backend / Frontend Engineer", "Tech Lead", "Engineering Manager", "AI/ML Lead", "Product Manager", "Senior Product Manager", "Project Manager", "CTO", "VP of Engineering", "CEO / Founder"];
+export const interviewTypes = ["Technical Interview", "HR Interview", "Behavioural Interview", "Coding / DSA Round", "System Design Round", "Project Discussion", "Case Study / Problem Solving", "Complete Mock Interview"];
+export const difficulties = ["Beginner", "Intermediate", "Advanced"];

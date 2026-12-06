@@ -4,7 +4,7 @@ import io
 import json
 import tempfile
 import re
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, UploadFile, File, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from dotenv import load_dotenv
@@ -24,6 +24,7 @@ OLLAMA_MODEL_NAME = os.getenv("OLLAMA_MODEL_NAME", "phi3")
 GROQ_MODEL_NAME = os.getenv("GROQ_MODEL_NAME", "openai/gpt-oss-20b")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 ENVIRONMENT = os.getenv("ENVIRONMENT", "production")
+INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY")
 
 app = FastAPI(title="AI Interviewer Microservice", version="1.0")
 
@@ -49,10 +50,13 @@ if ENVIRONMENT == "production" and GROQ_API_KEY:
 
 # Schemas
 class QuestionResquest(BaseModel):
-    role: str = "MERN Stack Developer"
-    level: str = "Junior"
+    department: str
+    job_category: str
+    job_role: str
+    interviewer_designation: str
+    interview_round: str
+    difficulty: str
     count: int = 5
-    interview_type: str = "coding-mix"
 
 class QuestionResponse(BaseModel):
     questions: list[str]
@@ -73,7 +77,11 @@ class EvaluationResponse(BaseModel):
     idealAnswer: str
 
 # --- HELPER: AI Response Switch ---
-async def get_ai_response(system_prompt: str, user_prompt: str, json_mode: bool = False):
+def require_internal_key(x_internal_key: Optional[str]):
+    if not INTERNAL_API_KEY or x_internal_key != INTERNAL_API_KEY:
+        raise HTTPException(status_code=401, detail="Not authorized")
+
+def get_ai_response(system_prompt: str, user_prompt: str, json_mode: bool = False):
     if ENVIRONMENT == "production" and groq_client:
         response_format = {"type": "json_object"} if json_mode else None
         completion = groq_client.chat.completions.create(
@@ -92,41 +100,42 @@ async def get_ai_response(system_prompt: str, user_prompt: str, json_mode: bool 
         return response['response']
 
 @app.get("/")
-async def root():
+def root():
     model = GROQ_MODEL_NAME if ENVIRONMENT == "production" else OLLAMA_MODEL_NAME
     return {"message": "Hello from AI Interviewer!", "env": ENVIRONMENT, "model": model}
 
 @app.post("/generate-questions", response_model=QuestionResponse)
-async def generate_questions(request: QuestionResquest):
+def generate_questions(request: QuestionResquest, x_internal_key: Optional[str] = Header(default=None)):
+    require_internal_key(x_internal_key)
+    if request.count < 1 or request.count > 15:
+        raise HTTPException(status_code=400, detail="count must be between 1 and 15")
     try:
-        if request.interview_type == "coding-mix":
-            coding_count = int(request.count * 0.2)
-            oral_oral = int(request.count) - int(coding_count)
-            instruction = (
-                f"The first {coding_count} questions MUST be coding challenge requiring function implementation. "
-                f"The remaining {oral_oral} questions MUST be conceptual oral questions."
-            )
-        else:
-            instruction = "All questions MUST be conceptual oral questions. Do Not generate any coding or implementation challenges."
+        instruction = (
+            "Questions must be concise, clear, and short enough to speak aloud in an interview. "
+            "For coding, DSA, or system design topics, describe the problem verbally; assume there is no editor, "
+            "and ask the candidate to explain their approach aloud."
+        )
 
         system_prompt = (
-            "You are a professional technical interviewer. "
+            f"You are a professional {request.interviewer_designation} conducting a {request.interview_round}. "
             "Task: Generate interview questions. No conversational text or numbering. "
-            f"Crucial: {instruction} "
-            "Output exactly one question per line. "
+            f"Crucial: {instruction} Difficulty: {request.difficulty}. "
+            "Output exactly one question per line, with no preamble. "
         )
-        user_prompt = f"Generate exactly {request.count} unique interview questions for a {request.level} level {request.role}."
+        user_prompt = (f"Generate exactly {request.count} unique questions for a {request.job_role} candidate in "
+                       f"{request.job_category}, department {request.department}.")
         
-        response_text = await get_ai_response(system_prompt, user_prompt)
+        response_text = get_ai_response(system_prompt, user_prompt)
         questions = [q.strip() for q in response_text.strip().split('\n') if q.strip()]
         return QuestionResponse(questions=questions[:request.count], model_used=ENVIRONMENT)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/transcribe")
-async def transcribe_audio(file: UploadFile = File(...)):
+def transcribe_audio(file: UploadFile = File(...), x_internal_key: Optional[str] = Header(default=None)):
+    require_internal_key(x_internal_key)
     try:
-        audio_bytes = await file.read()
+        audio_bytes = file.file.read()
         if ENVIRONMENT == "production" and groq_client:
             transcription = groq_client.audio.transcriptions.create(
                 file=("input.mp3", audio_bytes), model="whisper-large-v3"
@@ -144,7 +153,8 @@ async def transcribe_audio(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/evaluate", response_model=EvaluationResponse)
-async def evaluate(request: EvaluationRequest):
+def evaluate(request: EvaluationRequest, x_internal_key: Optional[str] = Header(default=None)):
+    require_internal_key(x_internal_key)
     try:
         if request.question_type == "oral":
             assessment_instruction = (
@@ -173,7 +183,7 @@ async def evaluate(request: EvaluationRequest):
             f"Code Answer: {request.user_code or 'No code provided'}\n"
         )
 
-        response_text = await get_ai_response(system_prompt, user_prompt, json_mode=True)
+        response_text = get_ai_response(system_prompt, user_prompt, json_mode=True)
         
         try:
             data = json.loads(response_text.strip())

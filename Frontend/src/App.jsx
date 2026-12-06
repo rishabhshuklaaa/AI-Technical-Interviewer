@@ -5,15 +5,21 @@ import { ToastContainer } from 'react-toastify';
 import Header from './components/Header';
 import Login from './pages/Login';
 import Register from './pages/Register';
-import PrivateRoute from './components/PrivateRoute';
+import ProtectedRoute from './components/ProtectedRoute';
+import RoleRoute from './components/RoleRoute';
 import Dashboard from './pages/Dashboard';
 import Profile from './pages/Profile';
 import InterviewRunner from './pages/InterviewRunner';
 import SessionReview from './pages/SessionReview';
 import NotFound from './pages/NotFound';
+import StudentProfile from './pages/StudentProfile';
+import TpoDashboard from './pages/TpoDashboard';
+import { useSelector } from 'react-redux';
+import { Navigate } from 'react-router-dom';
 
 const App = () => {
   useSocket();
+  const { user } = useSelector((state) => state.auth);
 
   // 2. Wake-up Logic implement karo
   useEffect(() => {
@@ -42,11 +48,18 @@ const App = () => {
         <Routes>
           <Route path='/login' element={<Login />} />
           <Route path='/register' element={<Register />} />
-          <Route path='/' element={<PrivateRoute />}>
-            <Route path='/' element={<Dashboard />} />
-            <Route path='/profile' element={<Profile />} />
-            <Route path='/interview/:sessionId' element={<InterviewRunner />} />
-            <Route path="/review/:sessionId" element={<SessionReview />} />
+          <Route element={<ProtectedRoute />}>
+            <Route element={<RoleRoute role="student" />}>
+              <Route path='/' element={<Navigate to={user?.profileCompleted ? "/student" : "/student/profile"} replace />} />
+              <Route path='/student' element={user?.profileCompleted ? <Dashboard /> : <Navigate to="/student/profile" replace />} />
+              <Route path='/student/profile' element={<StudentProfile />} />
+              <Route path='/profile' element={<Profile />} />
+              <Route path='/interview/:sessionId' element={<InterviewRunner />} />
+              <Route path="/review/:sessionId" element={<SessionReview />} />
+            </Route>
+            <Route element={<RoleRoute role="tpo" />}>
+              <Route path='/tpo' element={<TpoDashboard />} />
+            </Route>
           </Route>
           <Route path="*" element={<NotFound />} />
         </Routes>

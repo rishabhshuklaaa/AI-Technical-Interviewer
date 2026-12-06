@@ -6,6 +6,7 @@ import fs from 'fs'; // <-- NEW: For reading and deleting the temporary file
 import FormData from 'form-data'; // <-- NEW: For sending files to FastAPI
 import path from 'path';
 import mongoose from 'mongoose';
+import { jobCategories, jobRolesByCategory, isValidInterview } from '../Config/interviewOptions.js';
 
 // URL for the Python AI Microservice (Must match Step 6 setup)
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
@@ -27,20 +28,48 @@ const pushSocketUpdate = (io, userId, sessionId, status, message, session = null
 // @access  Private
 
 const createSession = asyncHandler(async (req, res) => {
-    const { role, level, interviewType, count } = req.body;
+    const { department, interviewerDesignation } = req.body;
+    let { jobRole, role, level, interviewType, count } = req.body;
     const userId = req.user._id;
-
-    if (!role || !level || !interviewType || !count) {
+    if (req.user.role !== 'student') {
+        res.status(403);
+        throw new Error('Only students can create interview sessions.');
+    }
+    if (!req.user.profileCompleted) {
         res.status(400);
-        throw new Error('Please specify role, level, interview type, and question count.');
+        throw new Error('Complete your student profile before starting an interview.');
+    }
+
+    // Preserve the previous request shape while routing it through the validated wizard options.
+    if (!jobRole && role) {
+        jobRole = role;
+        const category = jobCategories.find((item) => jobRolesByCategory[item].includes(jobRole));
+        req.body.jobCategory = category;
+        req.body.interviewerDesignation = interviewerDesignation || 'Senior Software Engineer';
+        req.body.interviewRound = req.body.interviewRound || (interviewType === 'coding-mix' ? 'Coding / DSA Round' : 'Technical Interview');
+        req.body.difficulty = req.body.difficulty || (level === 'Senior' ? 'Advanced' : level === 'Mid-Level' ? 'Intermediate' : 'Beginner');
+    }
+    const selected = {
+        department: department || req.user.department,
+        jobCategory: req.body.jobCategory,
+        jobRole,
+        interviewerDesignation: req.body.interviewerDesignation,
+        interviewRound: req.body.interviewRound,
+        difficulty: req.body.difficulty,
+        count: Number(count),
+    };
+    if (!isValidInterview(selected)) {
+        res.status(400);
+        throw new Error('Interview configuration is invalid. Please check each selection and use 3 to 15 questions.');
     }
 
     // 1. Create the session placeholder in MongoDB
     let session = await Session.create({
         user: userId,
-        role,
-        level,
-        interviewType,
+        ...selected,
+        role: selected.jobRole,
+        level: selected.difficulty,
+        interviewType: interviewType === 'coding-mix' ? 'coding-mix' : 'oral-only',
         status: 'pending',
     });
 
@@ -59,18 +88,21 @@ const createSession = asyncHandler(async (req, res) => {
     (async () => {
         try {
             // A. Notify the user via Socket.io that processing has started
-            pushSocketUpdate(io, userId, session._id, 'AI_GENERATING_QUESTIONS', `Generating ${count} questions for ${role}...`);
+            pushSocketUpdate(io, userId, session._id, 'AI_GENERATING_QUESTIONS', `Generating ${count} questions for ${jobRole}...`);
 
             // B. Call the Python AI Microservice
             // backend/controllers/sessionController.js inside createSession
             const aiResponse = await fetch(`${AI_SERVICE_URL}/generate-questions`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'x-internal-key': process.env.INTERNAL_API_KEY || '' },
                 body: JSON.stringify({
-                    role,
-                    level,
-                    count,
-                    interview_type: interviewType 
+                    department: selected.department,
+                    job_category: selected.jobCategory,
+                    job_role: selected.jobRole,
+                    interviewer_designation: selected.interviewerDesignation,
+                    interview_round: selected.interviewRound,
+                    difficulty: selected.difficulty,
+                    count: selected.count,
                 }),
             });
 
@@ -103,7 +135,8 @@ const createSession = asyncHandler(async (req, res) => {
 
             // F. Handle failure: Update status and notify client
             session.status = 'failed';
-            await Session.findByIdAndDelete(session._id);
+            session.errorMessage = error.message;
+            await session.save();
             pushSocketUpdate(io, userId, session._id, 'GENERATION_FAILED', `Question generation failed. Reason: ${error.message}.`);
         }
     })();
@@ -190,7 +223,7 @@ const evaluateAnswerAsync = async (io, userId, sessionId, questionIndex, audioFi
             const transResponse = await fetch(`${AI_SERVICE_URL}/transcribe`, {
                 method: 'POST',
                 body: formData,
-                headers: formData.getHeaders(),
+                headers: { ...formData.getHeaders(), 'x-internal-key': process.env.INTERNAL_API_KEY || '' },
             });
             console.log(`[METRIC] Transcription took ${Date.now() - transStartTime}ms`);
 
@@ -214,7 +247,7 @@ const evaluateAnswerAsync = async (io, userId, sessionId, questionIndex, audioFi
 
         const evalResponse = await fetch(`${AI_SERVICE_URL}/evaluate`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'x-internal-key': process.env.INTERNAL_API_KEY || '' },
             body: JSON.stringify({
                 question: question.questionText,
                 question_type: question.questionType, // Tells AI if it should expect code

@@ -23,14 +23,19 @@ const sendToken = (user, statusCode, res) => {
         name: user.name,
         email: user.email,
         preferredRole: user.preferredRole,
-        role: user.role, // exposed so frontend can route admin vs candidate
+        role: user.role,
+        department: user.department,
+        rollNumber: user.rollNumber,
+        year: user.year,
+        cgpa: user.cgpa,
+        profileCompleted: user.profileCompleted,
         // Token body mein bhi bhej rahe hain for backward compatibility
         token: token, 
     });
 };
 
 const registerUser = asyncHandler(async (req, res) => {
-    // role is intentionally NOT accepted from req.body: new sign-ups are always "candidate".
+    // Account role is always assigned by the model default and never accepted from the client.
     const { name, email, password } = req.body;
     if (!name || !email || !password) {
         res.status(400);
@@ -81,7 +86,7 @@ const googleLogin = asyncHandler(async (req, res) => {
             await user.save();
         }
     } else {
-        // New Google users are candidates by default; role is never taken from the client.
+        // New Google users are students by default; role is never taken from the client.
         user = await User.create({ name, email, googleId, password: null });
     }
     sendToken(user, 200, res);
@@ -95,6 +100,11 @@ const getUserProfile = asyncHandler(async (req, res) => {
             email: req.user.email,
             preferredRole: req.user.preferredRole,
             role: req.user.role,
+            department: req.user.department,
+            rollNumber: req.user.rollNumber,
+            year: req.user.year,
+            cgpa: req.user.cgpa,
+            profileCompleted: req.user.profileCompleted,
         });
     } else {
         res.status(404);
@@ -105,13 +115,31 @@ const getUserProfile = asyncHandler(async (req, res) => {
 const updateUserProfile = asyncHandler(async (req, res) => {
     const user = await User.findById(req.user._id);
     if (user) {
-        // role is intentionally NOT editable here (admins are seeded, not self-promoted).
-        user.name = req.body.name || user.name;
-        user.email = req.body.email || user.email;
-        user.preferredRole = req.body.preferredRole || user.preferredRole;
-        if (req.body.password) {
-            user.password = req.body.password;
+        const allowedFields = ['department', 'rollNumber', 'year', 'cgpa'];
+        const unexpectedField = Object.keys(req.body).find((field) => !allowedFields.includes(field));
+        if (unexpectedField) {
+            res.status(400);
+            throw new Error(`Unsupported profile field: ${unexpectedField}`);
         }
+        const departments = ["CSE", "IT", "AI/ML", "ECE", "Mechanical", "Civil", "Electrical", "BBA", "MBA", "Others"];
+        const { department, rollNumber, year, cgpa } = req.body;
+        if (department !== undefined && !departments.includes(department)) {
+            res.status(400);
+            throw new Error('Invalid department.');
+        }
+        if (year !== undefined && (!Number.isInteger(Number(year)) || Number(year) < 1 || Number(year) > 6)) {
+            res.status(400);
+            throw new Error('Year must be an integer from 1 to 6.');
+        }
+        if (cgpa !== undefined && cgpa !== '' && (!Number.isFinite(Number(cgpa)) || Number(cgpa) < 0 || Number(cgpa) > 10)) {
+            res.status(400);
+            throw new Error('CGPA must be between 0 and 10.');
+        }
+        if (department !== undefined) user.department = department;
+        if (rollNumber !== undefined) user.rollNumber = String(rollNumber).trim();
+        if (year !== undefined) user.year = Number(year);
+        if (cgpa !== undefined) user.cgpa = cgpa === '' ? undefined : Number(cgpa);
+        user.profileCompleted = Boolean(user.department && user.rollNumber && user.year);
         const updatedUser = await user.save();
         sendToken(updatedUser, 200, res);
     } else {

@@ -1,9 +1,9 @@
 import asyncHandler from 'express-async-handler';
 import Session from '../models/SessionModel.js';
 
-// @desc    List all interview sessions (admin dashboard table)
-// @route   GET /api/admin/sessions
-// @access  Private/Admin
+// @desc    List all interview sessions (TPO dashboard table)
+// @route   GET /api/tpo/sessions (also available at /api/admin/sessions)
+// @access  Private/TPO
 // @query   status, role (job-role, case-insensitive), page, limit
 const getSessions = asyncHandler(async (req, res) => {
     const page = Math.max(parseInt(req.query.page) || 1, 1);
@@ -14,10 +14,12 @@ const getSessions = asyncHandler(async (req, res) => {
     if (req.query.status) {
         filter.status = req.query.status;
     }
-    // "role" here = the job role the candidate interviewed for (session.role),
-    // NOT the account role (user.role).
+    // "role" remains the legacy job-role query parameter.
     if (req.query.role) {
-        filter.role = { $regex: req.query.role, $options: 'i' };
+        filter.$or = [
+            { jobRole: { $regex: req.query.role, $options: 'i' } },
+            { role: { $regex: req.query.role, $options: 'i' } },
+        ];
     }
 
     const total = await Session.countDocuments(filter);
@@ -38,8 +40,8 @@ const getSessions = asyncHandler(async (req, res) => {
 });
 
 // @desc    Get a single session (full report, any candidate)
-// @route   GET /api/admin/sessions/:id
-// @access  Private/Admin
+// @route   GET /api/tpo/sessions/:id
+// @access  Private/TPO
 const getSessionById = asyncHandler(async (req, res) => {
     const session = await Session.findById(req.params.id)
         .populate('user', 'name email preferredRole');

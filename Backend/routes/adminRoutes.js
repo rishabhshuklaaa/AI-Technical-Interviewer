@@ -4,8 +4,8 @@ import { protect, authorize } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
 
-// Every admin route requires an authenticated admin.
-router.use(protect, authorize('admin'));
+// Legacy route alias; new clients should use /api/tpo.
+router.use(protect, authorize('tpo'));
 
 router.route('/sessions').get(getSessions);
 router.route('/sessions/:id').get(getSessionById);

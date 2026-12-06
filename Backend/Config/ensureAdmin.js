@@ -1,32 +1,15 @@
 import User from '../models/User.js';
 
 const ensureAdmin = async () => {
-    const email = process.env.ADMIN_EMAIL || 'admin@gmail.com';
-    const password = process.env.ADMIN_PASSWORD || 'admin@123';
-    const name = process.env.ADMIN_NAME || 'Admin';
+    const email = process.env.TPO_EMAIL;
+    if (!email) return;
 
     try {
         let user = await User.findOne({ email });
-        if (!user) {
-            
-            user = await User.create({ name, email, password, role: 'admin' });
-            console.log(`[ensureAdmin] Admin account created: ${email}`);
-        } else {
-            
-            let changed = false;
-            if (user.role !== 'admin') {
-                user.role = 'admin';
-                changed = true;
-            }
-            
-            if (!(await user.matchPassword(password))) {
-                user.password = password; 
-                changed = true;
-            }
-            if (changed) {
-                await user.save();
-                console.log(`[ensureAdmin] Admin account synced: ${email}`);
-            }
+        if (user && user.role !== 'tpo') {
+            user.role = 'tpo';
+            await user.save();
+            console.log(`[ensureAdmin] Existing account promoted to tpo: ${email}`);
         }
     } catch (err) {
         console.error('[ensureAdmin] Failed:', err.message);

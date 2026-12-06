@@ -1,6 +1,5 @@
 import mongoose from 'mongoose'
 
-console.log("Connecting to:", process.env.MONGO_URI);
 // Database Connection
 const connectDB = async () => {
     try {
