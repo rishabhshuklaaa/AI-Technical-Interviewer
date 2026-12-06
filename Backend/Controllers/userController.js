@@ -1,9 +1,9 @@
 import asyncHandler from 'express-async-handler';
-import { OAuth2Client } from 'google-auth-library';
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
+import { departments } from '../Config/interviewOptions.js';
 
-const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+const INVALID_CREDENTIALS = 'Please enter a valid email or password';
 
 // Helper function to generate token and set cookie
 const sendToken = (user, statusCode, res) => {
@@ -35,18 +35,31 @@ const sendToken = (user, statusCode, res) => {
 };
 
 const registerUser = asyncHandler(async (req, res) => {
-    // Account role is always assigned by the model default and never accepted from the client.
-    const { name, email, password } = req.body;
-    if (!name || !email || !password) {
+    // Student role is assigned here; request body role is never read.
+    const { name, email, password, department, rollNumber, year } = req.body || {};
+    if (!name || !email || !password || !department || !rollNumber || year === undefined) {
         res.status(400);
-        throw new Error('Please enter all required fields.');
+        throw new Error('Please enter all required student fields.');
+    }
+    if (!departments.includes(department) || !String(rollNumber).trim() || !Number.isInteger(Number(year)) || Number(year) < 1 || Number(year) > 6) {
+        res.status(400);
+        throw new Error('Please enter valid student profile details.');
     }
     const userExists = await User.findOne({ email });
     if (userExists) {
         res.status(400);
         throw new Error('User already exists.');
     }
-    const user = await User.create({ name, email, password });
+    const user = await User.create({
+        name,
+        email,
+        password,
+        department,
+        rollNumber: String(rollNumber).trim(),
+        year: Number(year),
+        profileCompleted: true,
+        role: 'student',
+    });
     if (user) {
         sendToken(user, 201, res);
     } else {
@@ -55,42 +68,23 @@ const registerUser = asyncHandler(async (req, res) => {
     }
 });
 
-const loginUser = asyncHandler(async (req, res) => {
-    const { email, password } = req.body;
+const loginForRole = async (req, res, role) => {
+    const { email, password } = req.body || {};
+    if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password) {
+        res.status(401);
+        throw new Error(INVALID_CREDENTIALS);
+    }
     const user = await User.findOne({ email });
-    if (user && (await user.matchPassword(password))) {
+    if (user && user.role === role && (await user.matchPassword(password))) {
         sendToken(user, 200, res);
     } else {
         res.status(401);
-        throw new Error('Invalid email or password.');
+        throw new Error(INVALID_CREDENTIALS);
     }
-});
+};
 
-const googleLogin = asyncHandler(async (req, res) => {
-    const { token } = req.body;
-    const ticket = await client.verifyIdToken({
-        idToken: token,
-        audience: process.env.GOOGLE_CLIENT_ID,
-    });
-    const payload = ticket.getPayload();
-    const { email_verified, name, email, sub: googleId } = payload;
-
-    if (!email_verified) {
-        res.status(401);
-        throw new Error('Google email not verified.');
-    }
-    let user = await User.findOne({ email });
-    if (user) {
-        if (!user.googleId) {
-            user.googleId = googleId;
-            await user.save();
-        }
-    } else {
-        // New Google users are students by default; role is never taken from the client.
-        user = await User.create({ name, email, googleId, password: null });
-    }
-    sendToken(user, 200, res);
-});
+const loginUser = asyncHandler(async (req, res) => loginForRole(req, res, 'student'));
+const tpoLoginUser = asyncHandler(async (req, res) => loginForRole(req, res, 'tpo'));
 
 const getUserProfile = asyncHandler(async (req, res) => {
     if (req.user) {
@@ -148,4 +142,4 @@ const updateUserProfile = asyncHandler(async (req, res) => {
     }
 });
 
-export { registerUser, loginUser, googleLogin, getUserProfile, updateUserProfile };
+export { registerUser, loginUser, tpoLoginUser, getUserProfile, updateUserProfile };

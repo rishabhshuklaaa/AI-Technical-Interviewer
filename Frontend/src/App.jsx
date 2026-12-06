@@ -4,7 +4,6 @@ import useSocket from './hooks/useSocket';
 import { ToastContainer } from 'react-toastify';
 import Header from './components/Header';
 import Login from './pages/Login';
-import Register from './pages/Register';
 import ProtectedRoute from './components/ProtectedRoute';
 import RoleRoute from './components/RoleRoute';
 import Dashboard from './pages/Dashboard';
@@ -47,7 +46,7 @@ const App = () => {
       <main className='w-full'>
         <Routes>
           <Route path='/login' element={<Login />} />
-          <Route path='/register' element={<Register />} />
+          <Route path='/register' element={<Login />} />
           <Route element={<ProtectedRoute />}>
             <Route element={<RoleRoute role="student" />}>
               <Route path='/' element={<Navigate to={user?.profileCompleted ? "/student" : "/student/profile"} replace />} />

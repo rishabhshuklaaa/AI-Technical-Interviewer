@@ -1,14 +1,11 @@
 import { createRoot } from 'react-dom/client'
 import { StrictMode } from 'react'
 import { Provider } from 'react-redux'
-import { GoogleOAuthProvider } from '@react-oauth/google'
 import axios from 'axios'
 import './index.css'
 import App from './App.jsx'
 import store from './app/store.js'; 
 import { BrowserRouter as Router } from 'react-router-dom'
-
-const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID;
 
 axios.interceptors.response.use(
   (response) => response,
@@ -25,13 +22,11 @@ axios.interceptors.response.use(
 
 createRoot(document.getElementById('root')).render(
  
-    <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
-      <Provider store={store}>
-        <Router>
-          <App />
-        </Router>
-      </Provider>
-    </GoogleOAuthProvider>
+    <Provider store={store}>
+      <Router>
+        <App />
+      </Router>
+    </Provider>
 
   
 )

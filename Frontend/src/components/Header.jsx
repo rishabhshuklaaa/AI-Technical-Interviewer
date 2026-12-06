@@ -77,7 +77,6 @@ const Header = () => {
             ) : (
               <div className="flex items-center space-x-6">
                 <Link to="/login" className={`text-[11px] font-black uppercase tracking-[0.2em] transition-all ${isActive('/login') ? 'text-teal-400' : 'text-white/60 hover:text-white'}`}>Login</Link>
-                <Link to="/register" className="bg-white text-black text-[10px] font-black uppercase tracking-widest py-2.5 px-6 rounded-full hover:bg-white/90 transition-all active:scale-95 shadow-xl">Register</Link>
               </div>
             )}
           </nav>
@@ -111,7 +110,6 @@ const Header = () => {
               ) : (
                 <div className="space-y-4 text-center">
                   <Link to="/login" onClick={() => setIsMenuOpen(false)} className={`block py-4 border border-white/10 rounded-xl font-black uppercase tracking-[0.2em] ${isActive('/login') ? 'text-teal-400' : 'text-white/60'}`}>Login</Link>
-                  <Link to="/register" onClick={() => setIsMenuOpen(false)} className="block py-4 bg-white text-black rounded-xl font-black uppercase tracking-[0.2em]">Register</Link>
                 </div>
               )}
             </div>

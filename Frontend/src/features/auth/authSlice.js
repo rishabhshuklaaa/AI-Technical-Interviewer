@@ -44,10 +44,9 @@ export const login=createAsyncThunk('auth/login',async(userData,thunkAPI)=>{
     }
 })
 
-// Async thunk for Google OAuth login
-export const googleLogin=createAsyncThunk('auth/googleLogin',async(token,thunkAPI)=>{
+export const tpoLogin=createAsyncThunk('auth/tpoLogin',async(userData,thunkAPI)=>{
     try {
-        const response =await axios.post(`${API_URL}google`,{token}, { withCredentials: true });
+        const response =await axios.post(`${API_URL}tpo-login`,userData, { withCredentials: true });
         if(response.data){
             localStorage.setItem('user',JSON.stringify(response.data))
         }
@@ -123,16 +122,15 @@ export const authSlice=createSlice({
             state.message=action.payload;
             state.user=null;
         })
-      
-        .addCase(googleLogin.pending,(state)=>{
+        .addCase(tpoLogin.pending,(state)=>{
             state.isLoading=true;
         })
-        .addCase(googleLogin.fulfilled,(state,action)=>{
+        .addCase(tpoLogin.fulfilled,(state,action)=>{
             state.isLoading=false;
             state.isSuccess=true;
             state.user=action.payload;
         })
-        .addCase(googleLogin.rejected,(state,action)=>{
+        .addCase(tpoLogin.rejected,(state,action)=>{
             state.isLoading=false;
             state.isError=true;
             state.message=action.payload;

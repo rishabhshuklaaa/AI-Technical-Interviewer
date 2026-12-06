@@ -1,8 +1,6 @@
 import uvicorn
 import os
-import io
 import json
-import tempfile
 import re
 from fastapi import FastAPI, HTTPException, UploadFile, File, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,21 +8,17 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 from typing import Optional
 
-# AI Model Libraries
-import ollama
 from groq import Groq
-import whisper
-from pydub import AudioSegment
 
 load_dotenv()
 
 # Configuration
 AI_SERVICE_PORT = int(os.getenv("AI_SERVICE_PORT", 8000))
-OLLAMA_MODEL_NAME = os.getenv("OLLAMA_MODEL_NAME", "phi3")
 GROQ_MODEL_NAME = os.getenv("GROQ_MODEL_NAME", "openai/gpt-oss-20b")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-ENVIRONMENT = os.getenv("ENVIRONMENT", "production")
 INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY")
+if not GROQ_API_KEY:
+    raise RuntimeError("GROQ_API_KEY is required to start the AI service.")
 
 app = FastAPI(title="AI Interviewer Microservice", version="1.0")
 
@@ -41,12 +35,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Global clients
-groq_client = None
-WHISPER_MODEL = None
-
-if ENVIRONMENT == "production" and GROQ_API_KEY:
-    groq_client = Groq(api_key=GROQ_API_KEY)
+groq_client = Groq(api_key=GROQ_API_KEY)
 
 # Schemas
 class QuestionResquest(BaseModel):
@@ -82,27 +71,18 @@ def require_internal_key(x_internal_key: Optional[str]):
         raise HTTPException(status_code=401, detail="Not authorized")
 
 def get_ai_response(system_prompt: str, user_prompt: str, json_mode: bool = False):
-    if ENVIRONMENT == "production" and groq_client:
-        response_format = {"type": "json_object"} if json_mode else None
-        completion = groq_client.chat.completions.create(
-            messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
-            model=GROQ_MODEL_NAME,
-            response_format=response_format,
-            temperature=0.1 if json_mode else 0.6
-        )
-        return completion.choices[0].message.content
-    else:
-        format_type = "json" if json_mode else ""
-        response = ollama.generate(
-            model=OLLAMA_MODEL_NAME, prompt=user_prompt, system=system_prompt,
-            format=format_type, options={"temperature": 0.1 if json_mode else 0.6}
-        )
-        return response['response']
+    response_format = {"type": "json_object"} if json_mode else None
+    completion = groq_client.chat.completions.create(
+        messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+        model=GROQ_MODEL_NAME,
+        response_format=response_format,
+        temperature=0.1 if json_mode else 0.6
+    )
+    return completion.choices[0].message.content
 
 @app.get("/")
 def root():
-    model = GROQ_MODEL_NAME if ENVIRONMENT == "production" else OLLAMA_MODEL_NAME
-    return {"message": "Hello from AI Interviewer!", "env": ENVIRONMENT, "model": model}
+    return {"message": "Hello from AI Interviewer!", "model": GROQ_MODEL_NAME}
 
 @app.post("/generate-questions", response_model=QuestionResponse)
 def generate_questions(request: QuestionResquest, x_internal_key: Optional[str] = Header(default=None)):
@@ -127,7 +107,7 @@ def generate_questions(request: QuestionResquest, x_internal_key: Optional[str] 
         
         response_text = get_ai_response(system_prompt, user_prompt)
         questions = [q.strip() for q in response_text.strip().split('\n') if q.strip()]
-        return QuestionResponse(questions=questions[:request.count], model_used=ENVIRONMENT)
+        return QuestionResponse(questions=questions[:request.count], model_used=GROQ_MODEL_NAME)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -136,19 +116,12 @@ def transcribe_audio(file: UploadFile = File(...), x_internal_key: Optional[str]
     require_internal_key(x_internal_key)
     try:
         audio_bytes = file.file.read()
-        if ENVIRONMENT == "production" and groq_client:
-            transcription = groq_client.audio.transcriptions.create(
-                file=("input.mp3", audio_bytes), model="whisper-large-v3"
-            )
-            return {"transcription": transcription.text.strip()}
-        else:
-            global WHISPER_MODEL
-            if not WHISPER_MODEL: WHISPER_MODEL = whisper.load_model("tiny")
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp:
-                AudioSegment.from_file(io.BytesIO(audio_bytes)).export(tmp.name, format="mp3")
-                result = WHISPER_MODEL.transcribe(tmp.name)
-                os.remove(tmp.name)
-                return {"transcription": result["text"].strip()}
+        filename = file.filename if file.filename and file.filename.lower().endswith('.webm') else 'recording.webm'
+        transcription = groq_client.audio.transcriptions.create(
+            file=(filename, audio_bytes, file.content_type or "audio/webm"),
+            model="whisper-large-v3"
+        )
+        return {"transcription": transcription.text.strip()}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

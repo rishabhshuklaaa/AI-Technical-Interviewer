@@ -6,7 +6,6 @@ import cors from "cors";
 import cookieParser from "cookie-parser"; // 1. Import cookie-parser
 import { Server } from "socket.io";
 import connectDB from "./Config/db.js";
-import ensureAdmin from "./Config/ensureAdmin.js";
 import userRoutes from "./routes/userRoutes.js";
 import sessionRoutes from "./routes/sessionRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
@@ -16,7 +15,6 @@ import { notFound, errorHandler } from "./middleware/errorMiddleware.js";
 
 dotenv.config();
 connectDB();
-ensureAdmin(); 
 
 const app = express();
 const server = http.createServer(app);

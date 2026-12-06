@@ -216,7 +216,10 @@ const evaluateAnswerAsync = async (io, userId, sessionId, questionIndex, audioFi
         try {
             pushSocketUpdate(io, userId, sessionId, 'AI_TRANSCRIBING', `Transcribing audio for Q${questionIdx + 1}...`);
             const formData = new FormData();
-            formData.append('file', fs.createReadStream(audioFilePath));
+            formData.append('file', fs.createReadStream(audioFilePath), {
+                filename: 'recording.webm',
+                contentType: 'audio/webm',
+            });
 
             const transStartTime = Date.now();
 
