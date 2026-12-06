@@ -402,9 +402,10 @@ const submitAnswer = asyncHandler(async (req, res) => {
             res.status(404);
             throw new Error('Session not found or user unauthorized.');
         }
-        const questionIdx = Number.parseInt(questionIndex, 10);
-        const question = session.questions[questionIdx];
-        if (!question || !Number.isInteger(questionIdx)) {
+        const rawQuestionIndex = String(questionIndex ?? '');
+        const questionIdx = /^\d+$/.test(rawQuestionIndex) ? Number(rawQuestionIndex) : Number.NaN;
+        const question = Number.isSafeInteger(questionIdx) && questionIdx >= 0 ? session.questions[questionIdx] : null;
+        if (!question) {
             res.status(400);
             throw new Error(`Question at index ${questionIndex} not found.`);
         }

@@ -24,17 +24,13 @@ const Login = () => {
   const location = useLocation();
   const { user, isLoading, isError, isSuccess, message } = useSelector((state) => state.auth);
   const [accountType, setAccountType] = useState('student');
-  const [activeTab, setActiveTab] = useState(location.pathname === '/register' ? 'signup' : 'signin');
   const [showPassword, setShowPassword] = useState(false);
   const [clientError, setClientError] = useState('');
   const [formData, setFormData] = useState({
     name: '', email: '', password: '', department: '', rollNumber: '', year: '', cgpa: '',
   });
+  const activeTab = location.pathname === '/register' && accountType === 'student' ? 'signup' : 'signin';
   const isSignup = accountType === 'student' && activeTab === 'signup';
-
-  useEffect(() => {
-    setActiveTab(location.pathname === '/register' ? 'signup' : 'signin');
-  }, [location.pathname]);
 
   useEffect(() => {
     if ((isSuccess || user) && user) {
@@ -56,7 +52,6 @@ const Login = () => {
     setAccountType(type);
     setShowPassword(false);
     if (type === 'tpo') {
-      setActiveTab('signin');
       navigate('/login', { replace: true });
     }
   };
@@ -66,7 +61,6 @@ const Login = () => {
     dispatch(reset());
     setClientError('');
     setShowPassword(false);
-    setActiveTab(tab);
     navigate(tab === 'signup' ? '/register' : '/login', { replace: true });
   };
 
@@ -103,11 +97,11 @@ const Login = () => {
 
   return (
     <main className="auth-shell min-h-screen lg:h-screen lg:overflow-hidden bg-[#050509] text-white lg:grid lg:grid-cols-2">
-      <section className="auth-showcase relative isolate overflow-hidden px-6 py-9 sm:px-10 lg:px-12 xl:px-16 lg:py-10 flex flex-col justify-center lg:overflow-y-auto">
+      <section className="auth-showcase auth-showcase-panel relative isolate px-6 py-7 sm:px-10 lg:px-12 xl:px-16 flex flex-col">
         <div className="auth-glow auth-glow-one" />
         <div className="auth-glow auth-glow-two" />
-        <div className="relative z-10 max-w-2xl mx-auto w-full">
-          <div className="flex items-center gap-3 mb-8 lg:mb-10">
+        <div className="auth-showcase-content relative z-10 max-w-2xl mx-auto w-full">
+          <div className="auth-brand flex items-center gap-3">
             <div className="h-11 w-11 rounded-2xl bg-gradient-to-br from-indigo-500 to-teal-400 flex items-center justify-center shadow-lg shadow-teal-500/20">
               <svg viewBox="0 0 24 24" className="h-6 w-6 text-white" fill="none" stroke="currentColor" strokeWidth="1.8"><path strokeLinecap="round" strokeLinejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-5l-5 5v-5Z" /></svg>
             </div>
@@ -115,28 +109,28 @@ const Login = () => {
           </div>
 
           <p className="text-[11px] uppercase tracking-[0.28em] font-bold text-teal-300 mb-3">Practice with purpose</p>
-          <h1 className="text-4xl sm:text-5xl xl:text-6xl font-black tracking-[-0.04em] leading-[1.04] max-w-2xl">
+          <h1 className="auth-headline font-black tracking-[-0.04em] max-w-2xl">
             Practice interviews that feel real. <span className="text-transparent bg-clip-text bg-gradient-to-r from-teal-300 to-indigo-300">Get placement-ready.</span>
           </h1>
-          <p className="mt-5 text-sm sm:text-base leading-7 text-slate-300/80 max-w-xl">
+          <p className="auth-subheading text-slate-300/80 max-w-xl">
             An AI interviewer speaks questions aloud. You answer by voice, then get detailed feedback to help you improve.
           </p>
 
-          <div className="hidden lg:block mt-8">
+          <div className="auth-showcase-features hidden lg:block">
             <p className="text-[10px] uppercase tracking-[0.24em] font-black text-white/45 mb-3">What you can do</p>
             <div className="grid grid-cols-2 gap-3">
               {features.map((feature) => <FeatureCard key={feature.title} {...feature} />)}
             </div>
           </div>
 
-          <div className="hidden lg:grid grid-cols-[1.1fr_.9fr] gap-6 mt-7">
+          <div className="auth-showcase-lower hidden lg:grid grid-cols-[1.1fr_.9fr]">
             <div>
               <p className="text-[10px] uppercase tracking-[0.24em] font-black text-white/45 mb-3">Why prepare here</p>
-              <ul className="space-y-2.5">
+              <ul className="auth-benefits">
                 {benefits.map((benefit) => <li key={benefit} className="flex gap-2.5 text-xs leading-5 text-slate-300/75"><span className="text-teal-300">✓</span><span>{benefit}</span></li>)}
               </ul>
             </div>
-            <div className="rounded-2xl border border-white/10 bg-white/[0.045] p-4 self-end">
+            <div className="auth-how-card rounded-2xl border border-white/10 bg-white/[0.045] self-end">
               <p className="text-[9px] uppercase tracking-[0.2em] text-teal-300 font-bold">How it works</p>
               <div className="mt-3 grid grid-cols-3 gap-2 text-center">
                 {[['01', 'Choose your interview'], ['02', 'Answer by voice'], ['03', 'Get your readiness report']].map(([number, label]) => <div key={number}><span className="text-xs font-black text-indigo-300">{number}</span><p className="mt-1 text-[10px] leading-4 text-white/65">{label}</p></div>)}
@@ -144,7 +138,7 @@ const Login = () => {
             </div>
           </div>
 
-          <div className="hidden lg:flex mt-6 rounded-2xl border border-white/10 bg-[#0b101b]/75 backdrop-blur-md p-4 items-center gap-4 max-w-xl">
+          <div className="auth-preview hidden lg:flex rounded-2xl border border-white/10 bg-[#0b101b]/75 backdrop-blur-md items-center gap-4 max-w-xl">
             <div className="h-10 w-10 shrink-0 rounded-xl bg-indigo-400/10 text-indigo-200 flex items-center justify-center"><svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.8"><path strokeLinecap="round" strokeLinejoin="round" d="M12 18v3m-4 0h8M8 14a6 6 0 1 1 8 0c-1 .8-1.5 1.5-1.5 2.5h-5C9.5 15.5 9 14.8 8 14Z" /></svg></div>
             <div className="min-w-0"><p className="text-[9px] uppercase tracking-[0.2em] text-white/40">Interviewer preview</p><p className="text-xs text-white/80 mt-1">“Tell me about a project you’re proud of.”</p></div>
             <div className="ml-auto flex h-7 items-center gap-1" aria-label="Audio waveform"><i className="wave-bar"/><i className="wave-bar wave-bar-tall"/><i className="wave-bar wave-bar-mid"/><i className="wave-bar"/><i className="wave-bar wave-bar-tall"/></div>
@@ -201,8 +195,8 @@ const Login = () => {
 const inputClass = 'w-full mt-2 px-4 py-3 bg-[#090d16] border border-white/10 rounded-xl text-sm text-white outline-none placeholder:text-white/25 focus:border-teal-400/70 transition-colors';
 const Field = ({ label, children }) => <label className="block text-[11px] text-white/55 font-semibold tracking-wide">{label}{children}</label>;
 
-const FeatureCard = ({ icon, title, text }) => <article className="rounded-2xl border border-white/[0.08] bg-white/[0.035] p-4 min-h-[112px]">
-  <div className="h-8 w-8 rounded-lg bg-teal-300/10 text-teal-200 flex items-center justify-center mb-3"><FeatureIcon name={icon} /></div>
+const FeatureCard = ({ icon, title, text }) => <article className="auth-feature-card rounded-2xl border border-white/[0.08] bg-white/[0.035]">
+  <div className="auth-feature-icon h-8 w-8 rounded-lg bg-teal-300/10 text-teal-200 flex items-center justify-center"><FeatureIcon name={icon} /></div>
   <h3 className="text-xs font-bold text-white/90">{title}</h3><p className="text-[10px] text-white/48 leading-4 mt-1">{text}</p>
 </article>;
 
