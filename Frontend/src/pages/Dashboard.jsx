@@ -54,13 +54,14 @@ const Dashboard = () => {
   };
   const viewSession = (session) => {
     if (session.status === 'completed') navigate(`/review/${session._id}`);
+    else if (session.status === 'finalizing') navigate(`/review/${session._id}`);
     else if (session.status === 'in-progress') navigate(`/interview/${session._id}`);
-    else if (session.status === 'failed') toast.error(session.errorMessage || 'Question generation failed. You can start a new session.');
+    else if (session.status === 'failed') navigate(`/interview/${session._id}`);
     else toast.info('AI is preparing your session…');
   };
   const handleDelete = (event, sessionId) => {
     event.stopPropagation();
-    if (window.confirm('Are you sure you want to delete this session?')) dispatch(deleteSession(sessionId));
+    if (window.confirm('This removes the report from your dashboard only. Your TPO may still see it.')) dispatch(deleteSession(sessionId));
   };
 
   return (

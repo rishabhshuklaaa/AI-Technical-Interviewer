@@ -1,7 +1,7 @@
 import asyncHandler from 'express-async-handler';
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
-import { departments } from '../Config/interviewOptions.js';
+import { departments, isValidAcademicYear } from '../Config/interviewOptions.js';
 
 const INVALID_CREDENTIALS = 'Please enter a valid email or password';
 
@@ -41,9 +41,9 @@ const registerUser = asyncHandler(async (req, res) => {
         res.status(400);
         throw new Error('Please enter all required student fields.');
     }
-    if (!departments.includes(department) || !String(rollNumber).trim() || !Number.isInteger(Number(year)) || Number(year) < 1 || Number(year) > 6) {
+    if (!departments.includes(department) || !String(rollNumber).trim() || !isValidAcademicYear(year)) {
         res.status(400);
-        throw new Error('Please enter valid student profile details.');
+        throw new Error('Please enter valid student profile details. Year must be 1, 2, 3, or 4.');
     }
     const userExists = await User.findOne({ email });
     if (userExists) {
@@ -121,9 +121,9 @@ const updateUserProfile = asyncHandler(async (req, res) => {
             res.status(400);
             throw new Error('Invalid department.');
         }
-        if (year !== undefined && (!Number.isInteger(Number(year)) || Number(year) < 1 || Number(year) > 6)) {
+        if (year !== undefined && !isValidAcademicYear(year)) {
             res.status(400);
-            throw new Error('Year must be an integer from 1 to 6.');
+            throw new Error('Year must be 1, 2, 3, or 4.');
         }
         if (cgpa !== undefined && cgpa !== '' && (!Number.isFinite(Number(cgpa)) || Number(cgpa) < 0 || Number(cgpa) > 10)) {
             res.status(400);

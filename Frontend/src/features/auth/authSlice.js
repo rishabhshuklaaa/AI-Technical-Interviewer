@@ -1,6 +1,16 @@
 import {createSlice,createAsyncThunk} from '@reduxjs/toolkit'
 import axios from 'axios'
 
+axios.interceptors.response.use((response) => response, (error) => {
+    const requestUrl = error.config?.url || '';
+    const isCredentialAttempt = /\/users\/(login|register|tpo-login)(\?|$)/.test(requestUrl);
+    if (error.response?.status === 401 && !isCredentialAttempt && localStorage.getItem('user')) {
+        localStorage.removeItem('user');
+        window.location.assign('/login');
+    }
+    return Promise.reject(error);
+});
+
 // API URL for user-related endpoints
 const API_URL=`${import.meta.env.VITE_API_URL}/users/`;
 
@@ -19,11 +29,23 @@ const initialState={
 // Async thunk for user registration
 export const register=createAsyncThunk('auth/register',async(userData,thunkAPI)=>{
     try {
-        const response =await axios.post(`${API_URL}register`,userData, { withCredentials: true });
-        if(response.data){
-            localStorage.setItem('user',JSON.stringify(response.data))
+        const response = await axios.post(`${API_URL}register`, userData, { withCredentials: true });
+        let registeredUser = response.data;
+        if (userData.cgpa !== undefined && registeredUser?.token) {
+            try {
+                const profileResponse = await axios.put(`${API_URL}profile`, { cgpa: userData.cgpa }, {
+                    headers: { Authorization: `Bearer ${registeredUser.token}` },
+                    withCredentials: true,
+                });
+                registeredUser = profileResponse.data;
+            } catch {
+                // Account creation remains successful if saving the optional CGPA fails.
+            }
         }
-        return response.data
+        if (registeredUser) {
+            localStorage.setItem('user', JSON.stringify(registeredUser));
+        }
+        return registeredUser;
     } catch (error) {
         const message=(error.response && error.response.data && error.response.data.message) || error.message || error.toString();
         return thunkAPI.rejectWithValue(message)
@@ -96,6 +118,8 @@ export const authSlice=createSlice({
         builder
         .addCase(register.pending,(state)=>{
             state.isLoading=true;
+            state.isError=false;
+            state.message='';
         })
         .addCase(register.fulfilled,(state,action)=>{
             state.isLoading=false;
@@ -110,6 +134,8 @@ export const authSlice=createSlice({
         })
         .addCase(login.pending,(state)=>{
             state.isLoading=true;
+            state.isError=false;
+            state.message='';
         })
         .addCase(login.fulfilled,(state,action)=>{
             state.isLoading=false;
@@ -124,6 +150,8 @@ export const authSlice=createSlice({
         })
         .addCase(tpoLogin.pending,(state)=>{
             state.isLoading=true;
+            state.isError=false;
+            state.message='';
         })
         .addCase(tpoLogin.fulfilled,(state,action)=>{
             state.isLoading=false;

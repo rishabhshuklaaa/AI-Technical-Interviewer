@@ -1,11 +1,183 @@
-const TpoDashboard = () => (
-  <div className="min-h-screen bg-[#050509] text-white pt-32 px-6">
-    <div className="max-w-5xl mx-auto rounded-3xl border border-white/10 bg-white/5 p-10">
-      <p className="text-teal-400 uppercase tracking-[0.2em] text-xs font-bold">TPO portal</p>
-      <h1 className="text-4xl font-black mt-3">Placement dashboard</h1>
-      <p className="text-white/60 mt-4">The TPO workspace is ready for the next build phase.</p>
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useDispatch, useSelector } from 'react-redux';
+import { useNavigate } from 'react-router-dom';
+import { Bar, Doughnut, Radar } from 'react-chartjs-2';
+import { Chart as ChartJS, ArcElement, CategoryScale, LinearScale, BarElement, RadialLinearScale, PointElement, LineElement, Filler, Tooltip, Legend } from 'chart.js';
+import { departments } from '../config/interviewOptions';
+import { fetchTpoDepartments, fetchTpoInsights, fetchTpoOverview, fetchTpoReadiness, fetchTpoSkills, fetchTpoStudents, deleteTpoStudent } from '../features/tpo/tpoSlice';
+
+ChartJS.register(ArcElement, CategoryScale, LinearScale, BarElement, RadialLinearScale, PointElement, LineElement, Filler, Tooltip, Legend);
+
+const tabs = ['Overview', 'Departments', 'Skill Gap', 'Students'];
+const readinessOrder = ['Placement Ready', 'Almost Ready', 'Needs Improvement', 'Not Evaluated'];
+const readinessStyle = {
+  'Placement Ready': 'border-emerald-300/20 bg-emerald-300/10 text-emerald-100',
+  'Almost Ready': 'border-amber-300/20 bg-amber-300/10 text-amber-100',
+  'Needs Improvement': 'border-rose-300/20 bg-rose-300/10 text-rose-100',
+  'Not Evaluated': 'border-slate-300/15 bg-slate-300/[0.06] text-slate-200/70',
+};
+
+const ReadinessChip = ({ value }) => <span className={`inline-flex rounded-full border px-2.5 py-1 text-[10px] font-semibold whitespace-nowrap ${readinessStyle[value] || readinessStyle['Not Evaluated']}`}>{value || 'Not Evaluated'}</span>;
+const Card = ({ children, className = '' }) => <section className={`rounded-3xl border border-white/[0.08] bg-white/[0.035] ${className}`}>{children}</section>;
+const SectionHeading = ({ eyebrow, title, children }) => <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[0.22em] text-teal-200/65">{eyebrow}</p><h2 className="mt-1 text-xl font-bold tracking-tight">{title}</h2></div>{children}</div>;
+const Skeleton = ({ className = '' }) => <div className={`animate-pulse rounded-2xl bg-white/[0.06] ${className}`} />;
+const ErrorState = ({ message, onRetry }) => <div className="rounded-2xl border border-rose-300/15 bg-rose-300/[0.05] p-5 text-sm text-rose-100/80"><p>{message || 'Could not load this dashboard data.'}</p><button onClick={onRetry} className="mt-3 rounded-full border border-rose-100/20 px-4 py-2 text-xs font-semibold hover:bg-rose-100/10">Retry</button></div>;
+
+const TpoDashboard = () => {
+  const dispatch = useDispatch();
+  const navigate = useNavigate();
+  const data = useSelector((state) => state.tpo);
+  const [tab, setTab] = useState('Overview');
+  const [skillDepartment, setSkillDepartment] = useState('');
+  const [studentDepartment, setStudentDepartment] = useState('');
+  const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [readiness, setReadiness] = useState('');
+  const [year, setYear] = useState('');
+  const [sort, setSort] = useState('registered');
+  const [page, setPage] = useState(1);
+
+  const loadTab = useCallback((selected = tab, refreshInsights = false) => {
+    if (selected === 'Overview') {
+      dispatch(fetchTpoOverview());
+      dispatch(fetchTpoReadiness());
+    }
+    if (selected === 'Departments') dispatch(fetchTpoDepartments());
+    if (selected === 'Skill Gap') {
+      dispatch(fetchTpoSkills(skillDepartment));
+      dispatch(fetchTpoInsights({ department: skillDepartment, refresh: refreshInsights }));
+    }
+    if (selected === 'Students') dispatch(fetchTpoStudents({ search: debouncedSearch, department: studentDepartment, readiness, year, sort, page, limit: 10 }));
+  }, [dispatch, tab, skillDepartment, studentDepartment, debouncedSearch, readiness, year, sort, page]);
+
+  useEffect(() => { loadTab(tab); }, [loadTab, tab]);
+  useEffect(() => { const timer = setTimeout(() => { setPage(1); setDebouncedSearch(search.trim()); }, 300); return () => clearTimeout(timer); }, [search]);
+  useEffect(() => {
+    const timer = setInterval(() => { if (!document.hidden) loadTab(tab); }, 60000);
+    return () => clearInterval(timer);
+  }, [loadTab, tab]);
+
+  const hasStudents = (data.overview?.totalStudents || 0) > 0;
+  const noInterviewSessions = (data.overview?.interviewsTotal || 0) === 0;
+  const readinessData = useMemo(() => ({
+    labels: readinessOrder,
+    datasets: [{
+      data: readinessOrder.map((label) => data.readiness?.[label] || 0),
+      backgroundColor: ['#34d399', '#fbbf24', '#fb7185', '#64748b'],
+      borderColor: '#0b0f18',
+      borderWidth: 5,
+      hoverOffset: 6,
+    }],
+  }), [data.readiness]);
+  const readinessOptions = { cutout: '76%', plugins: { legend: { display: false } } };
+
+  const removeStudent = async (event, student) => {
+    event.stopPropagation();
+    const warning = 'This permanently removes the student and all interview data. They will need to sign up again.';
+    if (!window.confirm(warning)) return;
+    try {
+      await dispatch(deleteTpoStudent(student._id)).unwrap();
+      loadTab('Students');
+      dispatch(fetchTpoOverview());
+      dispatch(fetchTpoReadiness());
+    } catch { /* The slice keeps the request error visible on refresh. */ }
+  };
+
+  const retryCurrent = () => loadTab(tab);
+
+  return (
+    <div className="min-h-screen bg-[#050509] px-4 pb-16 pt-28 text-white sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-7xl">
+        <header className="mb-8 flex flex-wrap items-end justify-between gap-4">
+          <div><p className="text-[10px] font-bold uppercase tracking-[0.24em] text-teal-200">Placement operations</p><h1 className="mt-2 text-3xl font-black tracking-tight sm:text-4xl">TPO Dashboard</h1><p className="mt-2 text-sm text-white/45">Live student readiness and interview progress.</p></div>
+          <button onClick={() => loadTab(tab)} className="rounded-full border border-white/10 bg-white/[0.04] px-4 py-2.5 text-xs font-semibold text-white/70 transition hover:border-teal-200/30 hover:text-white">↻ Refresh data</button>
+        </header>
+
+        <div role="tablist" className="mb-7 flex gap-1 overflow-x-auto rounded-2xl border border-white/[0.07] bg-white/[0.025] p-1.5">
+          {tabs.map((item) => <button key={item} role="tab" aria-selected={tab === item} onClick={() => setTab(item)} className={`shrink-0 rounded-xl px-4 py-2.5 text-xs font-semibold transition ${tab === item ? 'bg-gradient-to-r from-teal-300/15 to-indigo-300/15 text-teal-100 shadow-inner' : 'text-white/45 hover:text-white/80'}`}>{item}</button>)}
+        </div>
+
+        {tab === 'Overview' && <OverviewTab data={data} hasStudents={hasStudents} noInterviews={noInterviewSessions} chartData={readinessData} chartOptions={readinessOptions} retry={retryCurrent} />}
+        {tab === 'Departments' && <DepartmentsTab data={data} retry={retryCurrent} />}
+        {tab === 'Skill Gap' && <SkillsTab data={data} department={skillDepartment} setDepartment={setSkillDepartment} onRegenerate={() => loadTab('Skill Gap', true)} retry={retryCurrent} />}
+        {tab === 'Students' && <StudentsTab data={data} search={search} setSearch={setSearch} department={studentDepartment} setDepartment={(value) => { setStudentDepartment(value); setPage(1); }} readiness={readiness} setReadiness={(value) => { setReadiness(value); setPage(1); }} year={year} setYear={(value) => { setYear(value); setPage(1); }} sort={sort} setSort={(value) => { setSort(value); setPage(1); }} page={page} setPage={setPage} openStudent={(id) => navigate(`/tpo/students/${id}`)} removeStudent={removeStudent} retry={retryCurrent} />}
+      </div>
     </div>
-  </div>
-);
+  );
+};
+
+const OverviewTab = ({ data, hasStudents, noInterviews, chartData, chartOptions, retry }) => {
+  const kpis = [
+    ['Total students', data.overview?.totalStudents, 'All registered student accounts'],
+    ['Profile incomplete', data.overview?.profileIncomplete, 'Students still completing setup'],
+    ['Active · 30 days', data.overview?.activeStudents, 'Students with a recent interview'],
+    ['Interviews completed', data.overview?.interviewsCompleted, `${data.overview?.interviewsPending || 0} pending or in progress`],
+    ['Average latest score', data.overview?.averageScore == null ? null : `${data.overview.averageScore}%`, 'Latest completed interview per student'],
+    ['Completion rate', data.overview?.completionRate == null ? null : `${data.overview.completionRate}%`, 'Completed sessions across all attempts'],
+  ];
+  if (data.loading.overview && !data.overview) return <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{kpis.map((item) => <Skeleton key={item[0]} className="h-32" />)}<Skeleton className="h-80 sm:col-span-2 xl:col-span-3" /></div>;
+  if (data.errors.overview || data.errors.readiness) return <ErrorState message={data.errors.overview || data.errors.readiness} onRetry={retry} />;
+  if (!hasStudents) return <Card className="p-12 text-center"><p className="text-lg font-semibold">No students registered yet</p><p className="mt-2 text-sm text-white/45">Registered students will appear here automatically.</p></Card>;
+  return <div className="space-y-6">
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{kpis.map(([label, value, hint]) => <Card key={label} className="p-5"><p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-white/38">{label}</p><p className="mt-3 text-3xl font-black tracking-tight">{value ?? <span className="text-white/25">—</span>}</p><p className="mt-2 text-xs text-white/40">{hint}</p></Card>)}</div>
+    {noInterviews && <Card className="p-5 text-sm text-white/55">No interviews yet. Student accounts will remain visible with “Not Evaluated” readiness until their first interview is completed.</Card>}
+    <div className="grid gap-5 lg:grid-cols-[.85fr_1.15fr]">
+      <Card className="p-5 sm:p-7"><SectionHeading eyebrow="Readiness distribution" title="Student readiness" /><div className="relative mx-auto h-64 max-w-xs"><Doughnut data={chartData} options={chartOptions} /><div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center"><span className="text-4xl font-black">{data.overview?.placementReadinessPercent || 0}%</span><span className="mt-1 text-[9px] uppercase tracking-[.18em] text-white/40">Placement ready</span></div></div><div className="mt-3 grid grid-cols-2 gap-3">{readinessOrder.map((label, index) => <div key={label} className="flex items-center justify-between rounded-xl bg-white/[0.025] px-3 py-2.5"><span className="flex items-center gap-2 text-[10px] text-white/55"><i className="h-2 w-2 rounded-full" style={{ backgroundColor: ['#34d399', '#fbbf24', '#fb7185', '#64748b'][index] }} />{label}</span><strong className="text-xs">{data.readiness?.[label] || 0}</strong></div>)}</div></Card>
+      <Card className="flex flex-col justify-between p-6 sm:p-8"><div><p className="text-[10px] font-bold uppercase tracking-[0.2em] text-indigo-200/60">Institution snapshot</p><h3 className="mt-3 text-2xl font-bold">Placement readiness score</h3><p className="mt-3 max-w-xl text-sm leading-6 text-white/50">Average latest completed score across evaluated students. Students without a completed interview remain in the readiness distribution as Not Evaluated.</p></div><div className="mt-8 flex items-end gap-3"><span className="text-6xl font-black tracking-tighter">{data.overview?.collegeReadinessScore || 0}</span><span className="pb-2 text-sm text-white/35">/ 100</span></div><div className="mt-5 h-2 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-gradient-to-r from-teal-300 to-indigo-400" style={{ width: `${data.overview?.collegeReadinessScore || 0}%` }} /></div></Card>
+    </div>
+  </div>;
+};
+
+const DepartmentsTab = ({ data, retry }) => {
+  if (data.loading.departments && !data.departments) return <div className="space-y-4"><Skeleton className="h-80" /><Skeleton className="h-96" /></div>;
+  if (data.errors.departments) return <ErrorState message={data.errors.departments} onRetry={retry} />;
+  if (!data.departments) return <Card className="p-8 text-center text-sm text-white/45">Department analytics are loading.</Card>;
+  const rows = data.departments.departments || [];
+  const chart = { labels: rows.map((row) => row.department), datasets: [{ label: 'Latest average score', data: rows.map((row) => row.averageScore || 0), backgroundColor: rows.map((row) => row.evaluatedCount ? '#2dd4bf' : 'rgba(148,163,184,.22)'), borderRadius: 8, maxBarThickness: 28 }] };
+  const options = { maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: ({ dataIndex, raw }) => rows[dataIndex]?.evaluatedCount ? `${raw}%` : 'Not evaluated' } } }, scales: { y: { min: 0, max: 100, grid: { color: 'rgba(255,255,255,.06)' }, ticks: { color: 'rgba(255,255,255,.4)' } }, x: { grid: { display: false }, ticks: { color: 'rgba(255,255,255,.48)', maxRotation: 35, minRotation: 0 } } } };
+  return <div className="space-y-5"><Card className="p-5 sm:p-7"><SectionHeading eyebrow="Across departments" title="Average latest score" /><div className="h-72"><Bar data={chart} options={options} /></div></Card><Card className="overflow-hidden"><div className="border-b border-white/[0.07] px-5 py-4"><SectionHeading eyebrow="Placement distribution" title="Department performance" /></div><div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left"><thead className="bg-white/[0.025] text-[9px] uppercase tracking-[.16em] text-white/35"><tr>{['Department', 'Students', 'Evaluated', 'Average score', 'Placement ready', 'Readiness'].map((name) => <th key={name} className="px-5 py-3 font-semibold">{name}</th>)}</tr></thead><tbody className="divide-y divide-white/[0.05]">{rows.map((row) => <tr key={row.department} className="text-xs"><td className="px-5 py-4 font-semibold">{row.department}<div className="mt-1 flex gap-1.5">{row.department === data.departments.bestDepartment && <MiniBadge tone="teal">Best</MiniBadge>}{row.department === data.departments.lowestDepartment && <MiniBadge tone="rose">Lowest</MiniBadge>}{row.needsTraining && <MiniBadge tone="amber">Needs additional training</MiniBadge>}</div></td><td className="px-5 py-4 text-white/65">{row.studentCount}</td><td className="px-5 py-4 text-white/65">{row.evaluatedCount}</td><td className="px-5 py-4 font-bold">{row.averageScore == null ? <span className="text-white/35">Not evaluated</span> : `${row.averageScore}%`}</td><td className="px-5 py-4 text-white/65">{row.evaluatedCount ? `${row.readinessPercent}%` : '—'}</td><td className="px-5 py-4 text-white/55">{readinessOrder.map((key) => row.readiness?.[key] ? `${key.split(' ')[0]} ${row.readiness[key]}` : null).filter(Boolean).join(' · ') || 'No students'}</td></tr>)}</tbody></table></div></Card></div>;
+};
+
+const SkillsTab = ({ data, department, setDepartment, onRegenerate, retry }) => {
+  if (data.loading.skills && !data.skills) return <div className="grid gap-5 lg:grid-cols-2"><Skeleton className="h-96" /><Skeleton className="h-96" /></div>;
+  if (data.errors.skills) return <ErrorState message={data.errors.skills} onRetry={retry} />;
+  const skills = data.skills?.skills;
+  const entries = skills ? [['Technical', skills.technical], ['Problem solving', skills.problemSolving], ['Communication', skills.communication], ['Confidence', skills.confidence]] : [];
+  const chartData = { labels: entries.map(([label]) => label), datasets: [{ data: entries.map(([, value]) => value), backgroundColor: 'rgba(45,212,191,.15)', borderColor: '#5eead4', pointBackgroundColor: '#a5f3fc', pointBorderColor: '#0f172a', borderWidth: 2 }] };
+  const chartOptions = { maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { r: { min: 0, max: 100, ticks: { display: false }, grid: { color: 'rgba(255,255,255,.08)' }, angleLines: { color: 'rgba(255,255,255,.08)' }, pointLabels: { color: 'rgba(255,255,255,.65)', font: { size: 11 } } } } };
+  const barData = { labels: entries.map(([label]) => label), datasets: [{ data: entries.map(([, value]) => value), backgroundColor: entries.map(([label]) => label.toLowerCase().replace(' ', '') === skills?.weakestSkill ? '#fb7185' : '#2dd4bf'), borderRadius: 8, barThickness: 20 }] };
+  const barOptions = { indexAxis: 'y', maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { min: 0, max: 100, grid: { color: 'rgba(255,255,255,.06)' }, ticks: { color: 'rgba(255,255,255,.4)' } }, y: { grid: { display: false }, ticks: { color: 'rgba(255,255,255,.65)' } } } };
+  const insight = data.insights;
+  return <div className="space-y-5">
+    <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[.2em] text-teal-200/60">Skill gap analysis</p><p className="mt-1 text-sm text-white/45">Averages use evaluated questions in each student’s latest completed session.</p></div><select aria-label="Filter skills by department" value={department} onChange={(event) => setDepartment(event.target.value)} className="rounded-xl border border-white/10 bg-[#10141e] px-3 py-2.5 text-xs text-white/75 outline-none"><option value="">All departments</option>{departments.map((item) => <option key={item} value={item}>{item}</option>)}</select></div>
+    {!skills ? <Card className="p-10 text-center"><p className="font-semibold">No evaluated interviews yet</p><p className="mt-2 text-sm text-white/45">Skill averages and AI insights will appear after an interview is evaluated.</p></Card> : <div className="grid gap-5 lg:grid-cols-2"><Card className="p-5 sm:p-7"><SectionHeading eyebrow="College skill profile" title="Average scores" /><p className="-mt-3 mb-4 text-[10px] text-rose-200/75">Weakest skill: {entries.find(([label]) => label.toLowerCase().replace(' ', '') === skills.weakestSkill)?.[0] || skills.weakestSkill}</p><div className="h-64"><Radar data={chartData} options={chartOptions} /></div></Card><Card className="p-5 sm:p-7"><SectionHeading eyebrow="Focus area" title="Skill comparison" /><div className="h-64"><Bar data={barData} options={barOptions} /></div></Card></div>}
+    <Card className="p-5 sm:p-7"><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[.2em] text-indigo-200/65">AI insights</p><h3 className="mt-1 text-lg font-bold">Recommended institutional actions</h3></div><button onClick={onRegenerate} disabled={!skills || data.loading.insights} className="rounded-full border border-indigo-200/20 px-4 py-2 text-xs font-semibold text-indigo-100/75 hover:bg-indigo-200/10 disabled:opacity-40">{data.loading.insights ? 'Generating…' : 'Regenerate'}</button></div>
+      {data.errors.insights && <div className="mt-4"><ErrorState message={data.errors.insights} onRetry={retry} /></div>}
+      {insight?.empty ? <p className="mt-5 text-sm text-white/45">{insight.message}</p> : insight?.paragraph ? <><p className="mt-5 max-w-4xl text-sm leading-6 text-white/65">{insight.paragraph}</p><ol className="mt-5 grid gap-2 md:grid-cols-3">{insight.recommendedActions?.map((action, index) => <li key={action} className="rounded-2xl border border-white/[0.06] bg-black/15 p-4 text-xs leading-5 text-white/60"><span className="mr-2 font-bold text-teal-200">0{index + 1}</span>{action}</li>)}</ol><p className="mt-4 text-[10px] text-white/30">Generated {insight.generatedAt ? new Date(insight.generatedAt).toLocaleString() : '—'}{insight.cached ? ' · cached' : ''}{insight.stale ? ' · showing last available insight' : ''}</p></> : data.loading.insights ? <Skeleton className="mt-5 h-24" /> : <p className="mt-5 text-sm text-white/40">AI insights have not been generated yet.</p>}</Card>
+  </div>;
+};
+
+const StudentsTab = ({ data, search, setSearch, department, setDepartment, readiness, setReadiness, year, setYear, sort, setSort, page, setPage, openStudent, removeStudent, retry }) => {
+  if (data.loading.students && !data.students.length) return <div className="space-y-3"><Skeleton className="h-16" />{Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="h-20" />)}</div>;
+  if (data.errors.students && !data.students.length) return <ErrorState message={data.errors.students} onRetry={retry} />;
+  const students = data.students || [];
+  return <div>
+    <div className="mb-4 flex flex-wrap gap-2.5">
+      <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, email, or roll number" className="min-w-[220px] flex-1 rounded-xl border border-white/10 bg-white/[0.035] px-4 py-2.5 text-xs text-white outline-none placeholder:text-white/30 focus:border-teal-200/35" />
+      <select value={department} onChange={(event) => setDepartment(event.target.value)} className="rounded-xl border border-white/10 bg-[#10141e] px-3 py-2.5 text-xs text-white/75"><option value="">All departments</option>{departments.map((item) => <option key={item}>{item}</option>)}</select>
+      <select value={readiness} onChange={(event) => setReadiness(event.target.value)} className="rounded-xl border border-white/10 bg-[#10141e] px-3 py-2.5 text-xs text-white/75"><option value="">All readiness</option>{readinessOrder.map((item) => <option key={item}>{item}</option>)}</select>
+      <select value={year} onChange={(event) => setYear(event.target.value)} className="rounded-xl border border-white/10 bg-[#10141e] px-3 py-2.5 text-xs text-white/75"><option value="">All years</option>{[1, 2, 3, 4].map((item) => <option key={item} value={item}>Year {item}</option>)}</select>
+      <select value={sort} onChange={(event) => setSort(event.target.value)} className="rounded-xl border border-white/10 bg-[#10141e] px-3 py-2.5 text-xs text-white/75"><option value="registered">Recently registered</option><option value="recent">Latest interview</option><option value="name">Name</option><option value="score">Highest score</option><option value="readiness">Readiness</option></select>
+    </div>
+    {data.errors.students && <div className="mb-4"><ErrorState message={data.errors.students} onRetry={retry} /></div>}
+    <Card className="overflow-hidden"><div className="overflow-x-auto"><table className="w-full min-w-[900px] text-left"><thead className="bg-white/[0.025] text-[9px] uppercase tracking-[.15em] text-white/35"><tr>{[['Student', 'name'], ['Department'], ['Year'], ['Latest score', 'score'], ['Readiness', 'readiness'], ['Attempts'], ['Last interview', 'recent'], ['']].map(([label, sortKey]) => <th key={label} className="px-4 py-3.5 font-semibold">{sortKey ? <button onClick={() => setSort(sortKey)} className={`transition hover:text-teal-100 ${sort === sortKey ? 'text-teal-100' : ''}`}>{label}{sort === sortKey ? ' ↑' : ''}</button> : label}</th>)}</tr></thead><tbody className="divide-y divide-white/[0.05]">{students.map((student) => <tr key={student._id} onClick={() => openStudent(student._id)} className="cursor-pointer transition hover:bg-white/[0.025]"><td className="px-4 py-4"><p className="text-xs font-semibold">{student.name}{Date.now() - new Date(student.registeredAt).getTime() < 86400000 && <span className="ml-2 rounded-full bg-indigo-300/10 px-2 py-0.5 text-[8px] font-bold uppercase tracking-wide text-indigo-100">New</span>}</p><p className="mt-1 text-[10px] text-white/35">{student.email}{student.rollNumber ? ` · ${student.rollNumber}` : ''}</p></td><td className="px-4 py-4 text-xs text-white/60">{student.department || '—'}</td><td className="px-4 py-4 text-xs text-white/60">{student.year ? `Year ${student.year}` : '—'}</td><td className="px-4 py-4 text-xs font-bold">{student.latestScore == null ? '—' : `${Math.round(student.latestScore)}%`}</td><td className="px-4 py-4"><ReadinessChip value={student.readiness} /></td><td className="px-4 py-4 text-xs text-white/60">{student.attempts || 0}</td><td className="px-4 py-4 text-[10px] text-white/45">{student.lastInterviewDate ? new Date(student.lastInterviewDate).toLocaleDateString() : '—'}</td><td className="px-4 py-4 text-right"><button onClick={(event) => removeStudent(event, student)} title="Delete student" aria-label={`Delete ${student.name}`} className="rounded-lg p-2 text-white/30 transition hover:bg-rose-300/10 hover:text-rose-200"><TrashIcon /></button></td></tr>)}</tbody></table></div>
+      {!students.length && <div className="p-12 text-center"><p className="font-semibold">{data.studentTotal ? 'No students match these filters' : 'No students registered yet'}</p><p className="mt-2 text-sm text-white/40">{data.studentTotal ? 'Try a different search or filter.' : 'Real student accounts will appear here after registration.'}</p></div>}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] px-4 py-3.5"><p className="text-[10px] text-white/40">{data.studentTotal} students · Page {page} of {data.studentTotalPages}</p><div className="flex gap-2"><button disabled={page <= 1} onClick={() => setPage(page - 1)} className="rounded-full border border-white/10 px-3 py-1.5 text-[10px] text-white/65 disabled:opacity-30">Previous</button><button disabled={page >= data.studentTotalPages} onClick={() => setPage(page + 1)} className="rounded-full border border-white/10 px-3 py-1.5 text-[10px] text-white/65 disabled:opacity-30">Next</button></div></div>
+    </Card>
+  </div>;
+};
+
+const MiniBadge = ({ children, tone }) => <span className={`rounded-full px-2 py-0.5 text-[8px] font-bold uppercase tracking-wide ${tone === 'teal' ? 'bg-teal-200/10 text-teal-100' : tone === 'rose' ? 'bg-rose-200/10 text-rose-100' : 'bg-amber-200/10 text-amber-100'}`}>{children}</span>;
+const TrashIcon = () => <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m4 4v6m6-6v6" /></svg>;
 
 export default TpoDashboard;

@@ -22,7 +22,7 @@ const Header = () => {
 
   return (
     // 'fixed top-0 left-0 w-full' ensures it sticks to the very top edges
-    <header className="fixed top-0 left-0 w-full z-[100] transition-all duration-300">
+    <header className="print-hide fixed top-0 left-0 w-full z-[100] transition-all duration-300">
       {/* ✨ Glassmorphic Header with Backdrop Blur and Border */}
       <div className="bg-slate-900/60 backdrop-blur-xl border-b border-white/10 shadow-[0_4px_30px_rgba(0,0,0,0.3)]">
         <div className="max-w-7xl mx-auto px-6 py-4 flex justify-between items-center">

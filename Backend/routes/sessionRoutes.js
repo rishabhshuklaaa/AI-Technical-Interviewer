@@ -5,7 +5,9 @@ import {
     endSession, 
     getSessionById, 
     getSessions, 
-    submitAnswer
+    submitAnswer,
+    regenerateReport,
+    retryQuestionGeneration
 } from "../Controllers/sessionController.js";
 import { protect } from "../middleware/authMiddleware.js";
 import { uploadSingleAudio } from "../middleware/uploadMiddleware.js";
@@ -28,5 +30,7 @@ router.route("/:id")
 // 3. Action Routes
 router.route("/:id/submit-answer").post(uploadSingleAudio, submitAnswer);
 router.route("/:id/end").post(endSession);
+router.route("/:id/report/regenerate").post(regenerateReport);
+router.route("/:id/questions/retry").post(retryQuestionGeneration);
 
 export default router;

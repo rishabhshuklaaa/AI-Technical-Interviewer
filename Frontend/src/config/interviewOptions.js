@@ -1,4 +1,5 @@
 export const departments = ["CSE", "IT", "AI/ML", "ECE", "Mechanical", "Civil", "Electrical", "BBA", "MBA", "Others"];
+export const academicYears = [1, 2, 3, 4];
 export const jobCategories = ["Software Development", "AI/ML & Data Science", "Core Engineering", "Business & Management", "Sales & Marketing", "HR & Operations", "General / Graduate Trainee"];
 export const jobRolesByCategory = {
   "Software Development": ["Software Engineer", "Full Stack Developer", "Backend Developer", "Frontend Developer"],

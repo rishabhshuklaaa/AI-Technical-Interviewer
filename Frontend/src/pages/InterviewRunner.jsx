@@ -1,297 +1,411 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { useSelector, useDispatch } from 'react-redux';
-import { useParams, useNavigate } from 'react-router-dom';
-import { getSessionById, submitAnswer, endSession } from '../features/sessions/sessionSlice';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useDispatch, useSelector } from 'react-redux';
+import { useNavigate, useParams } from 'react-router-dom';
 import MonacoEditor from '@monaco-editor/react';
-import { toast } from 'react-toastify';
+import { endSession, getSessionById, submitAnswer, retryQuestionGeneration } from '../features/sessions/sessionSlice';
 
-const SUPPORTED_LANGUAGES = [
+const LANGUAGES = [
   { label: 'JavaScript', value: 'javascript' }, { label: 'Python', value: 'python' },
   { label: 'Java', value: 'java' }, { label: 'C++', value: 'cpp' },
-  { label: 'SQL', value: 'sql' }, { label: 'TypeScript', value: 'typescript' }
+  { label: 'SQL', value: 'sql' }, { label: 'TypeScript', value: 'typescript' },
 ];
 
-const ROLE_LANGUAGE_MAP = {
-  "MERN Stack Developer": "javascript", "Backend Developer": "javascript",
-  "Data Scientist": "python", "Machine Learning Engineer": "python"
+const ROLE_LANGUAGE = {
+  'Software Engineer': 'javascript', 'Full Stack Developer': 'javascript', 'Frontend Developer': 'javascript',
+  'Backend Developer': 'javascript', 'AI Engineer': 'python', 'Data Scientist': 'python', 'Data Analyst': 'sql',
+  'Mechanical Engineer': 'cpp', 'Electrical Engineer': 'cpp', 'Electronics Engineer': 'cpp',
+  'Business Analyst': 'sql', 'Graduate Trainee': 'python',
 };
 
-function InterviewRunner() {
+const DESIGNATION_STYLE = {
+  hr: { primary: '#f472b6', secondary: '#a78bfa', rate: 0.98, pitch: 1.12, label: 'HR Manager' },
+  recruiter: { primary: '#fb7185', secondary: '#fbbf24', rate: 1, pitch: 1.05, label: 'Recruiter' },
+  engineer: { primary: '#2dd4bf', secondary: '#818cf8', rate: 0.96, pitch: 0.98, label: 'Senior Engineer' },
+  lead: { primary: '#34d399', secondary: '#60a5fa', rate: 0.93, pitch: 0.94, label: 'Tech Lead' },
+  executive: { primary: '#818cf8', secondary: '#38bdf8', rate: 0.91, pitch: 0.9, label: 'Executive' },
+  product: { primary: '#a78bfa', secondary: '#2dd4bf', rate: 0.97, pitch: 1.02, label: 'Product Manager' },
+};
+
+const getDesignationStyle = (designation = '') => {
+  const value = designation.toLowerCase();
+  if (value.includes('hr') || value.includes('talent')) return DESIGNATION_STYLE.hr;
+  if (value.includes('recruiter')) return DESIGNATION_STYLE.recruiter;
+  if (value.includes('cto') || value.includes('ceo') || value.includes('vp of engineering') || value.includes('founder')) return DESIGNATION_STYLE.executive;
+  if (value.includes('lead') || value.includes('manager')) return value.includes('product') || value.includes('project') ? DESIGNATION_STYLE.product : DESIGNATION_STYLE.lead;
+  if (value.includes('product')) return DESIGNATION_STYLE.product;
+  return DESIGNATION_STYLE.engineer;
+};
+
+const loadDrafts = (sessionId) => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(`drafts_${sessionId}`) || '{}');
+    return Object.fromEntries(Object.entries(saved).map(([key, draft]) => [key, { text: draft?.text || '', code: draft?.code || '' }]));
+  } catch {
+    return {};
+  }
+};
+
+const InterviewRunner = () => {
   const { sessionId } = useParams();
   const navigate = useNavigate();
   const dispatch = useDispatch();
-
-  const { activeSession, isLoading, message } = useSelector(state => state.sessions);
+  const { activeSession, isLoading } = useSelector((state) => state.sessions);
+  const [questionIndex, setQuestionIndex] = useState(0);
+  const [activeMode, setActiveMode] = useState('voice');
+  const [language, setLanguage] = useState('javascript');
+  const [drafts, setDrafts] = useState(() => loadDrafts(sessionId));
+  const [audioBlobs, setAudioBlobs] = useState({});
+  const [recording, setRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [speaking, setSpeaking] = useState(false);
+  const [muted, setMuted] = useState(false);
   const [warningCount, setWarningCount] = useState(0);
-  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
-  const [selectedLanguage, setSelectedLanguage] = useState('javascript');
-  const [submittedLocal, setSubmittedLocal] = useState({});
-  const [drafts, setDrafts] = useState(() => {
-    const saved = localStorage.getItem(`drafts_${sessionId}`);
-    return saved ? JSON.parse(saved) : {};
-  });
+  const [submitting, setSubmitting] = useState(false);
+  const [ending, setEnding] = useState(false);
+  const [answerMessage, setAnswerMessage] = useState('');
+  const [errorMessage, setErrorMessage] = useState('');
+  const [retryingGeneration, setRetryingGeneration] = useState(false);
 
-  const [isRecording, setIsRecording] = useState(false);
-  const [recordingTime, setRecordingTime] = useState(0);
-
-  const mediaRecorderRef = useRef(null);
-  const audioChunksRef = useRef([]);
+  const recorderRef = useRef(null);
   const streamRef = useRef(null);
-  const timerIntervalRef = useRef(null);
-  const isSwitchingRef = useRef(false);
-
-  const endingRef = useRef(false);
+  const chunksRef = useRef([]);
+  const timerRef = useRef(null);
+  const maxTimerRef = useRef(null);
   const warningRef = useRef(0);
+  const initializedSessionRef = useRef(null);
+  const endingRef = useRef(false);
 
-  useEffect(() => {
-    if (activeSession?.role) {
-      setSelectedLanguage(ROLE_LANGUAGE_MAP[activeSession.role] || "javascript");
-    }
-  }, [activeSession?.role]);
-
-  useEffect(() => {
-    localStorage.setItem(`drafts_${sessionId}`, JSON.stringify(drafts));
-  }, [drafts, sessionId]);
+  const sessionMatches = String(activeSession?._id || '') === sessionId;
+  const questions = sessionMatches ? activeSession?.questions || [] : [];
+  const currentQuestion = questions[questionIndex];
+  const currentDraft = drafts[questionIndex] || { text: '', code: '' };
+  const currentAudio = audioBlobs[questionIndex];
+  const designationStyle = useMemo(() => getDesignationStyle(activeSession?.interviewerDesignation), [activeSession?.interviewerDesignation]);
+  const canUseCode = currentQuestion?.questionType === 'coding' || activeSession?.interviewRound === 'System Design Round';
+  const isLastQuestion = questionIndex === questions.length - 1;
+  const failedQuestionIndex = questions.findIndex((question) => question.status === 'failed');
 
   useEffect(() => {
     dispatch(getSessionById(sessionId));
   }, [dispatch, sessionId]);
 
-  // useEffect(() => {
-  //   const handleVisibilityChange = () => {
-  //     if (document.hidden) {
-  //       if (isSwitchingRef.current) return;
-  //       isSwitchingRef.current = true;
-  //       setWarningCount((prev) => {
-  //         const newCount = prev + 1;
-  //         if (newCount >= 3) {
-  //           autoSubmitDueToBreach();
-  //         } else {
-  //           toast.error(`⚠️ Security Breach ${newCount}/3`, { position: "top-center", theme: "dark" });
-  //         }
-  //         return newCount;
-  //       });
-  //     } else {
-  //       isSwitchingRef.current = false;
-  //     }
-  //   };
-  //   document.addEventListener("visibilitychange", handleVisibilityChange);
-  //   return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
-  // }, [sessionId]);
   useEffect(() => {
-  const handleVisibilityChange = () => {
-    if (document.hidden) {
-      if (isSwitchingRef.current || endingRef.current) return;
-      isSwitchingRef.current = true;
-      warningRef.current += 1;
-      const n = warningRef.current;
-      setWarningCount(n);
-      if (n >= 3) {
-        toast.error("Interview ended due to security breaches.", { position: "top-center", theme: "dark" });
-        finishSession(`/review/${sessionId}`);
+    if (!sessionMatches || !questions.length || initializedSessionRef.current === sessionId) return;
+    initializedSessionRef.current = sessionId;
+    const firstUnsubmitted = questions.findIndex((question) => !question.isSubmitted || question.status === 'failed');
+    setQuestionIndex(firstUnsubmitted === -1 ? questions.length - 1 : firstUnsubmitted);
+    setLanguage(ROLE_LANGUAGE[activeSession.jobRole || activeSession.role] || 'javascript');
+  }, [sessionMatches, questions, sessionId, activeSession]);
+
+  useEffect(() => {
+    if (sessionMatches && activeSession.status === 'completed') navigate(`/review/${sessionId}`, { replace: true });
+  }, [sessionMatches, activeSession?.status, navigate, sessionId]);
+
+  useEffect(() => {
+    const persistable = Object.fromEntries(Object.entries(drafts).map(([key, draft]) => [key, { text: draft.text || '', code: draft.code || '' }]));
+    localStorage.setItem(`drafts_${sessionId}`, JSON.stringify(persistable));
+  }, [drafts, sessionId]);
+
+  const cancelSpeech = useCallback(() => {
+    if (typeof window !== 'undefined' && window.speechSynthesis) window.speechSynthesis.cancel();
+    setSpeaking(false);
+  }, []);
+
+  const speakQuestion = useCallback((text = currentQuestion?.questionText) => {
+    if (!text || muted || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    const voices = window.speechSynthesis.getVoices();
+    const preferredVoice = ['en-IN', 'en-GB', 'en-US']
+      .map((prefix) => voices.find((voice) => voice.lang?.toLowerCase().startsWith(prefix.toLowerCase())))
+      .find(Boolean);
+    if (preferredVoice) utterance.voice = preferredVoice;
+    utterance.rate = designationStyle.rate;
+    utterance.pitch = designationStyle.pitch;
+    utterance.onstart = () => setSpeaking(true);
+    utterance.onend = () => setSpeaking(false);
+    utterance.onerror = () => setSpeaking(false);
+    window.speechSynthesis.speak(utterance);
+  }, [currentQuestion?.questionText, muted, designationStyle]);
+
+  useEffect(() => {
+    if (!currentQuestion || muted || !('speechSynthesis' in window)) return undefined;
+    let timer;
+    const synth = window.speechSynthesis;
+    const speakWhenReady = () => {
+      if (synth.getVoices().length) speakQuestion(currentQuestion.questionText);
+    };
+    speakWhenReady();
+    synth.addEventListener?.('voiceschanged', speakWhenReady);
+    if (!synth.getVoices().length) timer = setTimeout(() => speakQuestion(currentQuestion.questionText), 500);
+    return () => {
+      clearTimeout(timer);
+      synth.removeEventListener?.('voiceschanged', speakWhenReady);
+      synth.cancel();
+      setSpeaking(false);
+    };
+  }, [currentQuestion?._id, currentQuestion?.questionText, muted, speakQuestion]);
+
+  const stopRecording = useCallback(() => {
+    clearInterval(timerRef.current);
+    clearTimeout(maxTimerRef.current);
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') recorderRef.current.stop();
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    setRecording(false);
+  }, []);
+
+  useEffect(() => () => {
+    cancelSpeech();
+    clearInterval(timerRef.current);
+    clearTimeout(maxTimerRef.current);
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') recorderRef.current.stop();
+  }, [cancelSpeech]);
+
+  const finishSession = useCallback(async () => {
+    if (endingRef.current) return;
+    endingRef.current = true;
+    setEnding(true);
+    stopRecording();
+    cancelSpeech();
+    try {
+      await dispatch(endSession(sessionId)).unwrap();
+      localStorage.removeItem(`drafts_${sessionId}`);
+      navigate(`/review/${sessionId}`);
+    } catch (error) {
+      const message = typeof error === 'string' ? error : error?.message || '';
+      if (message.toLowerCase().includes('already completed')) {
+        navigate(`/review/${sessionId}`);
       } else {
-        toast.error(`⚠️ Security Breach ${n}/3`, { position: "top-center", theme: "dark" });
+        endingRef.current = false;
+        setEnding(false);
+        setErrorMessage(message || 'Could not finish the interview. Please retry.');
       }
-    } else {
-      isSwitchingRef.current = false;
     }
-  };
-  document.addEventListener("visibilitychange", handleVisibilityChange);
-  return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
-}, [sessionId]);
-  const currentQuestion = activeSession?.questions?.[currentQuestionIndex];
-  const isQuestionLocked = currentQuestion?.isSubmitted === true || submittedLocal[currentQuestionIndex] === true;
-  const isProcessing = isQuestionLocked && !currentQuestion?.isEvaluated;
-  const currentDraft = drafts[currentQuestionIndex] || {};
-  const isLastQuestion = activeSession?.questions ? currentQuestionIndex === activeSession.questions.length - 1 : false;
+  }, [cancelSpeech, dispatch, navigate, sessionId, stopRecording]);
 
-  const handleNavigation = (index) => {
-    if (activeSession?.questions && index >= 0 && index < activeSession.questions.length) {
-      if (isRecording) stopRecording();
-      setCurrentQuestionIndex(index);
-      setRecordingTime(0);
-    }
-  };
-
-  // const handleFinishInterview = () => {
-  //   if (!window.confirm("Complete this interview session?")) return;
-  //   dispatch(endSession(sessionId)).unwrap().then(() => {
-  //     localStorage.removeItem(`drafts_${sessionId}`);
-  //     navigate(`/review/${sessionId}`);
-  //   }).catch(() => toast.error("Processing result..."));
-  // };
-
-  const finishSession = async (goTo) => {
-  if (endingRef.current) return;          
-  endingRef.current = true;
-  try {
-    await dispatch(endSession(sessionId)).unwrap();
-  } catch (err) {
-    const msg = typeof err === 'string' ? err : err?.message || '';
-    if (!msg.toLowerCase().includes('already completed')) {
-      endingRef.current = false;          // asli error: dobara try karne do
-      toast.error(msg || 'Could not end the interview. Try again.');
-      return;
-    }
-    
-  }
-  localStorage.removeItem(`drafts_${sessionId}`);
-  navigate(goTo);
-};
-
-const handleFinishInterview = () => {
-  if (!window.confirm("Complete this interview session?")) return;
-  finishSession(`/review/${sessionId}`);
-};
-
-  const updateDraftCode = (newCode) => {
-    if (isQuestionLocked) return;
-    setDrafts(prev => ({ ...prev, [currentQuestionIndex]: { ...prev[currentQuestionIndex], code: newCode } }));
-  };
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (!document.hidden || endingRef.current) return;
+      warningRef.current += 1;
+      setWarningCount(warningRef.current);
+      if (warningRef.current >= 3) {
+        setErrorMessage('The interview ended after three tab switches.');
+        finishSession();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [finishSession]);
 
   const startRecording = async () => {
-    if (isQuestionLocked) return;
+    setErrorMessage('');
+    if (speaking) return;
+    cancelSpeech();
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      setErrorMessage('Voice recording is not supported in this browser. Try text or code, or use a supported browser.');
+      return;
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
-      mediaRecorderRef.current = new MediaRecorder(stream);
-      audioChunksRef.current = [];
-      mediaRecorderRef.current.ondataavailable = (e) => audioChunksRef.current.push(e.data);
-      mediaRecorderRef.current.onstop = () => {
-        const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-        setDrafts(prev => ({ ...prev, [currentQuestionIndex]: { ...prev[currentQuestionIndex], audioBlob: blob }}));
+      chunksRef.current = [];
+      const mimeType = MediaRecorder.isTypeSupported?.('audio/webm') ? 'audio/webm' : undefined;
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      recorderRef.current = recorder;
+      const recordingQuestionIndex = questionIndex;
+      recorder.ondataavailable = (event) => { if (event.data?.size) chunksRef.current.push(event.data); };
+      recorder.onstop = () => {
+        if (chunksRef.current.length) {
+          const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+          setAudioBlobs((current) => ({ ...current, [recordingQuestionIndex]: blob }));
+        }
       };
-      mediaRecorderRef.current.start();
-      setIsRecording(true);
-      timerIntervalRef.current = setInterval(() => setRecordingTime(p => p + 1), 1000);
-    } catch (err) { toast.error("Mic denied."); }
-  };
-
-  const stopRecording = () => {
-    if (mediaRecorderRef.current?.state !== 'inactive') {
-      mediaRecorderRef.current.stop();
-      streamRef.current?.getTracks().forEach(track => track.stop());
-      clearInterval(timerIntervalRef.current);
-      setIsRecording(false);
+      recorder.start();
+      setRecordingSeconds(0);
+      setRecording(true);
+      timerRef.current = setInterval(() => setRecordingSeconds((seconds) => seconds + 1), 1000);
+      maxTimerRef.current = setTimeout(() => stopRecording(), 180000);
+    } catch {
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      setErrorMessage('Microphone access was denied or unavailable. Check browser permissions, then retry.');
     }
   };
 
-  const handleSubmitAnswer = async () => {
-    if (isQuestionLocked) return;
-    if (isRecording) stopRecording();
-    const draft = drafts[currentQuestionIndex];
-    if (!draft?.code && !draft?.audioBlob) return toast.warning("Answer empty.");
-    setSubmittedLocal(prev => ({ ...prev, [currentQuestionIndex]: true }));
-    const formData = new FormData();
-    formData.append('questionIndex', currentQuestionIndex);
-    if (draft.code) formData.append('code', draft.code);
-    if (draft.audioBlob) formData.append('audioFile', draft.audioBlob, 'answer.webm');
-    dispatch(submitAnswer({ sessionId, formData })).unwrap().catch(() => {
-      setSubmittedLocal(prev => ({ ...prev, [currentQuestionIndex]: false }));
-    });
+  const updateDraft = (field, value) => {
+    setDrafts((current) => ({ ...current, [questionIndex]: { ...(current[questionIndex] || {}), [field]: value } }));
   };
 
-  // const autoSubmitDueToBreach = () => {
-  //   dispatch(endSession(sessionId)).unwrap().then(() => { navigate('/'); });
-  // };
+  const submitCurrentAnswer = async (skip = false) => {
+    if (submitting || ending || !currentQuestion) return;
+    if (skip && !window.confirm('Skip this question? It will be marked not attempted and will not count against your score.')) return;
+    const hasText = Boolean(currentDraft.text.trim());
+    const hasCode = Boolean(currentDraft.code.trim());
+    if (!skip && !hasText && !hasCode && !currentAudio) {
+      if (!window.confirm('There is no answer yet. Skip this question?')) return;
+      skip = true;
+    }
+    if (recording) stopRecording();
+    cancelSpeech();
+    setSubmitting(true);
+    setErrorMessage('');
+    setAnswerMessage('');
+    const formData = new FormData();
+    formData.append('questionIndex', String(questionIndex));
+    if (!skip) {
+      if (hasText) formData.append('typedAnswer', currentDraft.text);
+      if (hasCode) formData.append('code', currentDraft.code);
+      if (currentAudio) formData.append('audioFile', currentAudio, 'answer.webm');
+    }
+    try {
+      await dispatch(submitAnswer({ sessionId, formData })).unwrap();
+      setAnswerMessage(skip ? 'Question skipped.' : 'Answer submitted.');
+      setAudioBlobs((current) => { const next = { ...current }; delete next[questionIndex]; return next; });
+      setTimeout(() => {
+        setSubmitting(false);
+        setAnswerMessage('');
+        if (isLastQuestion) finishSession();
+        else {
+          setQuestionIndex((index) => Math.min(index + 1, questions.length - 1));
+          setActiveMode('voice');
+          setRecordingSeconds(0);
+        }
+      }, 850);
+    } catch (error) {
+      setSubmitting(false);
+      setErrorMessage(typeof error === 'string' ? error : error?.message || 'Upload failed. Your draft is saved; retry when ready.');
+    }
+  };
 
-  if (!activeSession) return <div className="h-screen flex items-center justify-center bg-[#050509] text-white">Loading Engine...</div>;
+  const handleExit = () => {
+    if (window.confirm('Exit and finish this interview now? Your submitted answers will be included in the report.')) finishSession();
+  };
+
+  const retryGeneration = async () => {
+    setRetryingGeneration(true);
+    setErrorMessage('');
+    try {
+      await dispatch(retryQuestionGeneration(sessionId)).unwrap();
+      dispatch(getSessionById(sessionId));
+    } catch (error) {
+      setErrorMessage(typeof error === 'string' ? error : error?.message || 'Could not retry question generation.');
+    } finally {
+      setRetryingGeneration(false);
+    }
+  };
+
+  if (!sessionMatches) return <div className="min-h-screen bg-[#050509] flex items-center justify-center text-white/60">{isLoading ? 'Loading interview…' : 'Loading interview…'}</div>;
+  if (activeSession.status === 'failed') return <div className="min-h-screen bg-[#050509] flex flex-col items-center justify-center gap-4 p-6 text-center text-white"><p className="text-rose-200">AI is busy, please retry.</p><p className="max-w-sm text-sm text-white/45">Your session selections are saved. Retry question generation when you are ready.</p>{errorMessage && <p role="alert" className="text-sm text-rose-200">{errorMessage}</p>}<div className="flex gap-3"><button onClick={() => navigate('/student')} className="rounded-full border border-white/15 px-6 py-3 text-white/65">Back to interviews</button><button onClick={retryGeneration} disabled={retryingGeneration} className="rounded-full bg-teal-300 px-6 py-3 font-bold text-[#050509] disabled:opacity-50">{retryingGeneration ? 'Retrying…' : 'Retry'}</button></div></div>;
+  if (!currentQuestion) return <div className="min-h-screen bg-[#050509] flex items-center justify-center text-white/60">Preparing your questions…</div>;
+
+  const progress = ((questionIndex + 1) / questions.length) * 100;
+  const formatTime = (seconds) => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+  const tabItems = [{ id: 'voice', label: 'Voice', hasContent: Boolean(currentAudio) }, { id: 'text', label: 'Text', hasContent: Boolean(currentDraft.text.trim()) }, ...(canUseCode ? [{ id: 'code', label: 'Code', hasContent: Boolean(currentDraft.code.trim()) }] : [])];
 
   return (
-    <div className="h-screen bg-[#050509] text-white font-sans flex flex-col overflow-hidden">
-      
-      {/* 🚀 FIXED HEADER */}
-      <header className="h-16 border-b border-white/10 bg-[#090912] flex items-center justify-between px-6 shrink-0 z-[100]">
-        <div className="flex items-center gap-4">
-          <div className="h-8 w-8 bg-teal-400 rounded-lg flex items-center justify-center font-black text-black">AI</div>
-          <p className="text-[10px] font-black uppercase tracking-widest text-white/40">Session: {activeSession.role}</p>
+    <div className="min-h-screen bg-[#050509] text-white flex flex-col">
+      <header className="sticky top-0 z-30 border-b border-white/[0.07] bg-[#080b13]/95 backdrop-blur-xl px-5 sm:px-8 py-4">
+        <div className="max-w-6xl mx-auto flex items-center gap-5">
+          <div className="shrink-0"><p className="text-xs font-semibold text-white/70">Question {questionIndex + 1} of {questions.length}</p><p className="text-[10px] mt-1 text-white/35 truncate max-w-[150px]">{activeSession.jobRole || activeSession.role}</p></div>
+          <div className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden"><div className="h-full rounded-full bg-gradient-to-r from-teal-400 to-indigo-400 transition-all duration-500" style={{ width: `${progress}%` }} /></div>
+          <button onClick={handleExit} disabled={ending} className="shrink-0 rounded-full border border-white/10 px-4 py-2 text-xs font-semibold text-white/60 hover:text-white hover:border-white/25 disabled:opacity-40">Exit</button>
         </div>
-
-        <div className="flex items-center gap-2">
-          {activeSession.questions.map((q, i) => (
-            <div key={i} onClick={() => handleNavigation(i)} className={`h-1.5 w-6 rounded-full cursor-pointer transition-all ${i === currentQuestionIndex ? 'bg-teal-400' : q.isEvaluated ? 'bg-indigo-500' : (q.isSubmitted || submittedLocal[i]) ? 'bg-amber-400' : 'bg-white/10'}`} />
-          ))}
-        </div>
-
-        <button 
-          onClick={handleFinishInterview} 
-          className="bg-rose-500/20 text-rose-500 border border-rose-500/40 px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-widest hover:bg-rose-500 hover:text-white transition-all"
-        >
-          Exit Interview
-        </button>
       </header>
 
-      <main className="flex-1 flex overflow-hidden">
-        {/* Left: Question Area */}
-        <section className="w-1/3 border-r border-white/10 bg-[#050509] p-8 overflow-y-auto no-scrollbar">
-          <p className="text-teal-400 text-[10px] font-black uppercase tracking-[0.3em] mb-4">Module 0{currentQuestionIndex + 1}</p>
-          <h2 className="text-xl font-bold leading-relaxed text-white/90 mb-8">{currentQuestion?.questionText}</h2>
-          
-          {currentQuestion?.isEvaluated && (
-            <div className="bg-indigo-500/10 border border-indigo-500/20 p-4 rounded-xl text-sm text-indigo-300 mb-8">
-               <span className="block font-black text-[9px] uppercase mb-1 opacity-50 tracking-widest">AI Feedback</span>
-               {currentQuestion.aiFeedback}
+      <main className="w-full max-w-4xl mx-auto flex-1 px-4 sm:px-8 py-8 sm:py-10">
+        {failedQuestionIndex >= 0 && failedQuestionIndex !== questionIndex && <div role="status" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200/15 bg-amber-200/[0.05] px-4 py-3 text-xs text-amber-100/80"><span>Voice transcription failed for question {failedQuestionIndex + 1}. You can record it again.</span><button onClick={() => { setQuestionIndex(failedQuestionIndex); setActiveMode('voice'); setAudioBlobs((current) => { const next = { ...current }; delete next[failedQuestionIndex]; return next; }); }} className="rounded-full border border-amber-100/20 px-3 py-1.5 font-semibold hover:bg-amber-100/10">Retry question</button></div>}
+        <section className="text-center">
+          <InterviewerAvatar designation={activeSession.interviewerDesignation || designationStyle.label} style={designationStyle} speaking={speaking} listening={recording} />
+          <div className="mt-5 flex items-center justify-center gap-2 text-xs font-medium text-white/45">
+            <span className={`h-2 w-2 rounded-full ${recording ? 'bg-rose-400 animate-pulse' : speaking ? 'bg-teal-300 animate-pulse' : 'bg-indigo-300'}`} />
+            <span>{recording ? 'Listening…' : speaking ? 'Interviewer speaking…' : `AI Interviewer · ${activeSession.interviewerDesignation || designationStyle.label}`}</span>
+          </div>
+          <div className="mt-7 flex items-start justify-center gap-3 sm:gap-4">
+            <h1 className="max-w-3xl text-2xl sm:text-3xl lg:text-4xl font-semibold leading-snug tracking-[-0.02em] text-white/95">{currentQuestion.questionText}</h1>
+          </div>
+          <div className="mt-4 flex items-center justify-center gap-2">
+            <button onClick={() => speakQuestion()} disabled={speaking || muted} title="Replay question" className="h-9 w-9 rounded-full border border-white/10 text-white/55 hover:text-teal-200 hover:border-teal-300/30 disabled:opacity-30" aria-label="Replay question"><ReplayIcon /></button>
+            <button onClick={() => { cancelSpeech(); setMuted((value) => !value); }} title={muted ? 'Unmute interviewer' : 'Mute interviewer'} className={`h-9 w-9 rounded-full border border-white/10 hover:text-teal-200 ${muted ? 'text-teal-300 border-teal-300/30' : 'text-white/55'}`} aria-label={muted ? 'Unmute interviewer' : 'Mute interviewer'}><SpeakerIcon muted={muted} /></button>
+            {currentQuestion.topic && <span className="ml-2 rounded-full border border-indigo-300/15 bg-indigo-300/[0.06] px-3 py-1.5 text-[10px] text-indigo-100/65">{currentQuestion.topic}</span>}
+          </div>
+        </section>
+
+        <section className="mt-8 sm:mt-10 rounded-3xl border border-white/[0.09] bg-[#0b0f18] shadow-[0_24px_80px_rgba(0,0,0,.28)] overflow-hidden">
+          <div className="flex items-center gap-1 border-b border-white/[0.07] px-4 sm:px-6 pt-3">
+            {tabItems.map((tab) => <button key={tab.id} onClick={() => setActiveMode(tab.id)} className={`relative flex items-center gap-2 px-4 py-3 text-xs font-semibold transition-colors ${activeMode === tab.id ? 'text-teal-200' : 'text-white/40 hover:text-white/75'}`}>
+              {tab.label}{tab.hasContent && <span className="h-1.5 w-1.5 rounded-full bg-indigo-300" />}
+              {activeMode === tab.id && <span className="absolute bottom-0 left-3 right-3 h-0.5 rounded-full bg-teal-300" />}
+            </button>)}
+            {recording && <span className="ml-auto mr-2 text-[10px] uppercase tracking-widest text-rose-300">Recording</span>}
+          </div>
+
+          <div className="min-h-[250px] p-5 sm:p-7">
+            {activeMode === 'voice' && <div className="flex min-h-[205px] flex-col items-center justify-center">
+              {currentAudio ? <>
+                <div className="flex h-14 w-14 items-center justify-center rounded-full bg-teal-300/10 text-teal-200"><CheckIcon /></div>
+                <p className="mt-4 text-sm font-medium text-white/80">Voice answer ready</p>
+                <p className="mt-1 text-xs text-white/40">{formatTime(recordingSeconds)} recorded · saved in this tab until submitted</p>
+                <button onClick={() => { setAudioBlobs((current) => { const next = { ...current }; delete next[questionIndex]; return next; }); setRecordingSeconds(0); setErrorMessage(''); }} className="mt-4 text-xs text-teal-200/70 hover:text-teal-100">Record again</button>
+              </> : <>
+                <button onClick={recording ? stopRecording : startRecording} disabled={speaking || submitting || ending} className={`group flex h-20 w-20 items-center justify-center rounded-full border transition-all disabled:cursor-not-allowed disabled:opacity-40 ${recording ? 'border-rose-300/50 bg-rose-400/15 text-rose-200 shadow-[0_0_35px_rgba(251,113,133,.18)]' : 'border-teal-200/20 bg-teal-300/10 text-teal-100 hover:border-teal-200/50 hover:bg-teal-300/20'}`} aria-label={recording ? 'Stop recording' : 'Start recording'}>
+                  {recording ? <span className="h-5 w-5 rounded-md bg-rose-300" /> : <MicIcon />}
+                </button>
+                <p className="mt-4 text-sm font-semibold text-white/80">{recording ? 'Listening…' : speaking ? 'Wait until the question finishes' : 'Tap to answer by voice'}</p>
+                <p className={`mt-1 font-mono text-sm ${recording ? 'text-rose-200' : 'text-white/35'}`}>{formatTime(recordingSeconds)} <span className="font-sans text-[10px] text-white/25">/ 03:00</span></p>
+                {recording && <button onClick={stopRecording} className="mt-3 rounded-full border border-white/10 px-4 py-2 text-xs text-white/55 hover:text-white">Stop recording</button>}
+              </>}
+            </div>}
+
+            {activeMode === 'text' && <div className="min-h-[205px]">
+              <label htmlFor="typed-answer" className="text-xs font-medium text-white/50">Type your answer</label>
+              <textarea id="typed-answer" value={currentDraft.text} onChange={(event) => updateDraft('text', event.target.value)} maxLength={5000} placeholder="Explain your thinking in your own words…" className="mt-3 min-h-[160px] w-full resize-y rounded-2xl border border-white/10 bg-[#070a10] p-4 text-sm leading-6 text-white/85 outline-none placeholder:text-white/25 focus:border-teal-300/40" />
+              <p className="mt-2 text-right text-[10px] text-white/30">{currentDraft.text.length.toLocaleString()} / 5,000</p>
+            </div>}
+
+            {activeMode === 'code' && canUseCode && <div className="overflow-hidden rounded-2xl border border-white/10">
+              <div className="flex items-center justify-between border-b border-white/10 bg-[#080b12] px-4 py-3"><span className="text-[10px] uppercase tracking-widest text-white/35">Code editor</span><select aria-label="Programming language" value={language} onChange={(event) => setLanguage(event.target.value)} className="rounded-lg border border-white/10 bg-[#101622] px-3 py-2 text-xs text-teal-100 outline-none">{LANGUAGES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
+              <MonacoEditor height="260px" language={language} theme="vs-dark" value={currentDraft.code} onChange={(value) => updateDraft('code', value || '')} options={{ minimap: { enabled: false }, fontSize: 13, lineNumbersMinChars: 3, scrollBeyondLastLine: false, padding: { top: 14 }, automaticLayout: true }} />
+            </div>}
+          </div>
+
+          <div className="flex flex-col gap-3 border-t border-white/[0.07] px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-7">
+            <div className="min-h-5 text-xs">
+              {errorMessage ? <p role="alert" className="text-rose-200">{errorMessage} {errorMessage.toLowerCase().includes('microphone') && <button onClick={startRecording} className="ml-1 underline underline-offset-2">Retry</button>}</p> : answerMessage ? <p className="text-teal-200">{answerMessage}</p> : currentQuestion.status === 'failed' ? <p className="text-amber-200">{currentQuestion.failureMessage || 'Your voice answer could not be processed. Please record it again.'}</p> : <p className="text-white/35">You can combine voice, text, and code for one answer.</p>}
             </div>
-          )}
-
-          <div className="flex flex-col items-center py-6 border-t border-white/5">
-            {!isRecording && !currentDraft.audioBlob ? (
-              <button onClick={startRecording} disabled={isQuestionLocked} className="h-16 w-16 bg-white/5 border border-white/10 rounded-full flex items-center justify-center text-xl hover:bg-teal-400 hover:text-black transition-all disabled:opacity-10">🎤</button>
-            ) : isRecording ? (
-              <button onClick={stopRecording} className="h-16 w-16 bg-rose-500 rounded-full flex items-center justify-center animate-pulse">⏹</button>
-            ) : (
-              <div className="text-center">
-                <p className="text-xs font-black text-teal-400 uppercase tracking-widest mb-2">Voice Captured</p>
-                {!isQuestionLocked && <button onClick={() => setDrafts(p => ({...p, [currentQuestionIndex]: {...p[currentQuestionIndex], audioBlob: null}}))} className="text-[10px] text-white/30 uppercase font-black hover:text-rose-500">Reset</button>}
-              </div>
-            )}
+            <div className="flex shrink-0 items-center gap-3">
+              <button onClick={() => submitCurrentAnswer(true)} disabled={submitting || ending} className="rounded-full px-4 py-2.5 text-xs font-semibold text-white/50 hover:text-white disabled:opacity-35">Skip question</button>
+              <button onClick={() => submitCurrentAnswer(false)} disabled={submitting || ending || recording || speaking} className="min-w-36 rounded-full bg-gradient-to-r from-teal-300 to-indigo-400 px-5 py-2.5 text-xs font-bold text-[#050509] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45">{submitting ? 'Submitting…' : isLastQuestion ? 'Submit & finish' : 'Submit answer'}</button>
+            </div>
           </div>
         </section>
-
-        {/* Right: Code Lab */}
-        <section className="flex-1 flex flex-col bg-[#020205]">
-          <div className="h-10 bg-white/5 border-b border-white/10 px-4 flex items-center justify-between">
-            <span className="text-[9px] font-black text-white/20 uppercase tracking-widest">IDE / Environment</span>
-            <select value={selectedLanguage} onChange={(e) => setSelectedLanguage(e.target.value)} disabled={isQuestionLocked} className="bg-transparent text-teal-400 text-[10px] font-black uppercase outline-none">
-               {SUPPORTED_LANGUAGES.map(l => <option key={l.value} value={l.value} className="bg-slate-900">{l.label}</option>)}
-            </select>
-          </div>
-          <div className="flex-1">
-            <MonacoEditor height="100%" language={selectedLanguage} theme="vs-dark" value={currentDraft.code || ''} onChange={updateDraftCode} options={{ minimap: { enabled: false }, fontSize: 14, readOnly: isQuestionLocked }} />
-          </div>
-        </section>
+        {warningCount > 0 && warningCount < 3 && <p className="mt-4 text-center text-[10px] text-amber-200/60">Tab switch warning {warningCount}/3</p>}
       </main>
-
-      {/* 🚀 FIXED FOOTER */}
-      <footer className="h-20 border-t border-white/10 bg-[#090912] flex items-center justify-between px-10 shrink-0 z-[100]">
-        <button onClick={() => handleNavigation(currentQuestionIndex - 1)} disabled={currentQuestionIndex === 0} className="text-[10px] font-black uppercase text-white/30 hover:text-white disabled:opacity-5">Previous</button>
-
-        <div className="flex flex-col items-center">
-          {isProcessing && <p className="text-[9px] text-teal-400 font-black animate-pulse mb-1 uppercase tracking-widest">Evaluating...</p>}
-          
-          {/* Final Logic: If last question is locked, show Complete Button */}
-          {isLastQuestion && isQuestionLocked ? (
-            <button 
-              onClick={handleFinishInterview} 
-              className="px-10 py-3 bg-teal-400 text-black font-black text-[11px] uppercase tracking-[0.2em] rounded-full hover:bg-white shadow-[0_0_20px_rgba(45,212,191,0.3)] transition-all"
-            >
-              Finish Interview
-            </button>
-          ) : (
-            <button
-              onClick={handleSubmitAnswer}
-              disabled={isQuestionLocked}
-              className={`px-10 py-3 rounded-full font-black text-[11px] uppercase tracking-[0.2em] transition-all ${isQuestionLocked ? 'bg-white/10 text-white/20' : 'bg-white text-black hover:bg-teal-400'}`}
-            >
-              {currentQuestion?.isEvaluated ? "Success" : isQuestionLocked ? "Locked" : "Submit Answer"}
-            </button>
-          )}
-        </div>
-
-        <button onClick={() => handleNavigation(currentQuestionIndex + 1)} disabled={isLastQuestion} className="text-[10px] font-black uppercase text-white/30 hover:text-white disabled:opacity-5">Next</button>
-      </footer>
     </div>
   );
-}
+};
+
+const InterviewerAvatar = ({ designation, style, speaking, listening }) => <div className="relative mx-auto h-36 w-36 sm:h-40 sm:w-40">
+  <span className={`absolute inset-1 rounded-full border ${speaking || listening ? 'avatar-orbit-active' : ''}`} style={{ borderColor: `${style.primary}35` }} />
+  <span className="absolute inset-4 rounded-full blur-2xl opacity-25" style={{ background: `linear-gradient(135deg, ${style.primary}, ${style.secondary})` }} />
+  <svg viewBox="0 0 160 160" className="relative h-full w-full" aria-label={`${designation} interviewer avatar`} role="img">
+    <defs><linearGradient id="avatarFace" x1="0" y1="0" x2="1" y2="1"><stop stopColor={style.primary} /><stop offset="1" stopColor={style.secondary} /></linearGradient></defs>
+    <circle cx="80" cy="80" r="66" fill="#101622" stroke={`${style.primary}55`} strokeWidth="1.5" />
+    <path d="M39 137c5-22 20-34 41-34s36 12 41 34" fill="#222b3b" stroke={`${style.secondary}80`} strokeWidth="2" />
+    <path d="M48 67c0-25 14-40 32-40s32 15 32 40v17c0 19-14 34-32 34S48 103 48 84V67Z" fill="url(#avatarFace)" />
+    <path d="M47 66c2-28 17-42 35-42 18 0 31 12 34 34-10-2-19-8-25-17-8 11-24 18-44 18Z" fill="#182033" />
+    <circle cx="68" cy="75" r="2.3" fill="#101622" /><circle cx="92" cy="75" r="2.3" fill="#101622" />
+    {speaking ? <ellipse className="avatar-mouth" cx="80" cy="92" rx="6" ry="4" fill="#101622" /> : <path d="M73 92c4 4 10 4 14 0" fill="none" stroke="#101622" strokeWidth="2.3" strokeLinecap="round" />}
+    <circle cx="48" cy="105" r="5" fill={style.primary} opacity=".45" />
+    <circle cx="112" cy="105" r="5" fill={style.primary} opacity=".45" />
+  </svg>
+  {(speaking || listening) && <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-full border border-white/10 bg-[#101622] px-3 py-1 text-[9px] font-semibold text-teal-100">{listening ? 'Listening' : 'Speaking'}</span>}
+</div>;
+
+const MicIcon = () => <svg viewBox="0 0 24 24" className="h-7 w-7" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5m-4 0h8"/></svg>;
+const CheckIcon = () => <svg viewBox="0 0 24 24" className="h-7 w-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m5 12 4 4L19 6"/></svg>;
+const ReplayIcon = () => <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 11a9 9 0 1 1 2.6 6.4M3 4v7h7"/><path d="M12 7v5l3 2"/></svg>;
+const SpeakerIcon = ({ muted }) => <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5Z"/>{muted ? <path d="m16 9 5 6m0-6-5 6"/> : <><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></>}</svg>;
 
 export default InterviewRunner;

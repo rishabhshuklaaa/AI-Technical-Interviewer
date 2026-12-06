@@ -12,6 +12,10 @@ const questionSchema = new mongoose.Schema({
         enum:["coding","oral"],
         required:true
     },
+    topic:{type:String,default:"General"},
+    status:{type:String,enum:["pending","answered","skipped","failed","evaluation-pending","evaluated"],default:"pending"},
+    failureMessage:{type:String,default:""},
+    evaluationAttempts:{type:Number,default:0},
     idealAnswer:{
         type:String,
         default:"pending"
@@ -20,6 +24,7 @@ const questionSchema = new mongoose.Schema({
         type:String,
         default:""
     },
+    typedAnswer:{type:String,default:""},
     userSubmittedCode:{
         type:String,
         default:""
@@ -40,6 +45,11 @@ const questionSchema = new mongoose.Schema({
         type:Number,
         default:0
     },
+    problemSolving:{type:Number,default:0},
+    communication:{type:Number,default:0},
+    reason:{type:String,default:""},
+    improvedAnswer:{type:String,default:""},
+    recommendation:{type:String,default:""},
     aiFeedback:{
         type:String,
         default:"Not yet submitted or evaluated"
@@ -64,6 +74,7 @@ const sessionSchema= new mongoose.Schema({
     interviewerDesignation:{type:String,enum:interviewerDesignations},
     interviewRound:{type:String,enum:interviewTypes},
     difficulty:{type:String,enum:difficulties},
+    questionCount:{type:Number,min:3,max:15,default:5},
     level:{
         type:String,
         required:true
@@ -75,16 +86,31 @@ const sessionSchema= new mongoose.Schema({
     },
     status:{
         type:String,
-        enum:["pending","in-progress","completed","failed"],
+        enum:["pending","in-progress","finalizing","completed","failed"],
         default:"pending"
     },
     errorMessage:{type:String,default:""},
+    deletedByStudent:{type:Boolean,default:false,index:true},
+    deletedByStudentAt:{type:Date,default:null},
+    reportStatus:{type:String,enum:["pending","generating","ready","failed"],default:"pending"},
+    report:{
+        overallReason:{type:String,default:""},
+        topicAnalysis:[{topic:String,level:{type:String,enum:["strong","average","weak","not-attempted"]},note:String}],
+        strengths:[String],
+        weaknesses:[String],
+        verdict:{type:String,default:""},
+        focusAreas:[String],
+        studySuggestions:[String],
+        readinessLevel:{type:String,default:""},
+    },
     overallScore: {
         type: Number,
         default: 0,
     },
     metrics: {
         avgTechnical: { type: Number, default: 0 },
+        avgProblemSolving: { type: Number, default: 0 },
+        avgCommunication: { type: Number, default: 0 },
         avgConfidence: { type: Number, default: 0 },
     },
     questions:[questionSchema],
@@ -105,6 +131,8 @@ sessionSchema.pre("init", function (document) {
     if (!document.jobRole && document.role) document.jobRole = document.role;
     if (!document.difficulty && document.level) document.difficulty = document.level;
 });
+
+sessionSchema.index({ user: 1, status: 1, createdAt: -1 });
 
 const Session = mongoose.model("Session", sessionSchema);
 export default Session

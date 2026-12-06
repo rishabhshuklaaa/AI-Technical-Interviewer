@@ -1,31 +1,293 @@
-// backend/controllers/sessionController.js
 import asyncHandler from 'express-async-handler';
 import Session from '../models/SessionModel.js';
-import fetch from 'node-fetch'; // Standard for making HTTP requests (npm install node-fetch@2.6.1)
-import fs from 'fs'; // <-- NEW: For reading and deleting the temporary file
-import FormData from 'form-data'; // <-- NEW: For sending files to FastAPI
+import fetch from 'node-fetch';
+import fs from 'fs';
+import FormData from 'form-data';
 import path from 'path';
-import mongoose from 'mongoose';
 import { jobCategories, jobRolesByCategory, isValidInterview } from '../Config/interviewOptions.js';
+import { readinessLabel } from '../Config/readiness.js';
 
-// URL for the Python AI Microservice (Must match Step 6 setup)
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
+const sessionQueues = new Map();
 
-// Helper function to send an update via Socket.io
 const pushSocketUpdate = (io, userId, sessionId, status, message, session = null) => {
-    // We target the user by their ID, assuming the user's socket is joined to a room named after their userId
-    // (This room setup must be done on socket connection, which we will address later in server.js)
-    io.to(userId.toString()).emit('sessionUpdate', {
-        sessionId,
-        status, // e.g., 'AI_GENERATING_QUESTIONS', 'QUESTIONS_READY', 'EVALUATION_FAILED'
-        message,
-        session,
-    });
+    if (!io || !userId) return;
+    io.to(userId.toString()).emit('sessionUpdate', { sessionId: sessionId.toString(), status, message, session });
 };
 
-// @desc    Create a new interview session and start AI question generation
-// @route   POST /api/sessions/
-// @access  Private
+const removeUpload = (filePath) => {
+    if (filePath && fs.existsSync(filePath)) {
+        try { fs.unlinkSync(filePath); } catch (error) { console.error(`Upload cleanup failed: ${error.message}`); }
+    }
+};
+
+const queueForSession = (sessionId, task) => {
+    const key = sessionId.toString();
+    const prior = sessionQueues.get(key) || Promise.resolve();
+    const current = prior.catch(() => {}).then(task);
+    const tail = current.catch(() => {}).then(() => new Promise((resolve) => setTimeout(resolve, 350)));
+    sessionQueues.set(key, tail);
+    tail.finally(() => {
+        if (sessionQueues.get(key) === tail) sessionQueues.delete(key);
+    });
+    return current;
+};
+
+const updateQuestion = async (sessionId, questionId, fields) => {
+    const updates = Object.fromEntries(Object.entries(fields).map(([key, value]) => [`questions.$.${key}`, value]));
+    return Session.findOneAndUpdate(
+        { _id: sessionId, 'questions._id': questionId },
+        { $set: updates },
+        { new: true, runValidators: true }
+    );
+};
+
+const callAiService = async (endpoint, payload) => {
+    const response = await fetch(`${AI_SERVICE_URL}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-internal-key': process.env.INTERNAL_API_KEY || '' },
+        body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+        const details = await response.text();
+        throw new Error(`AI service ${endpoint} returned ${response.status}: ${details}`);
+    }
+    return response.json();
+};
+
+const reportSessionPayload = (session) => ({
+    _id: session._id,
+    role: session.role,
+    jobRole: session.jobRole,
+    department: session.department,
+    jobCategory: session.jobCategory,
+    interviewerDesignation: session.interviewerDesignation,
+    interviewRound: session.interviewRound,
+    difficulty: session.difficulty,
+    readinessLevel: readinessLabel(session.overallScore),
+    overallScore: session.overallScore,
+    startTime: session.startTime,
+    endTime: session.endTime,
+    questions: session.questions.map((question) => ({
+        questionText: question.questionText,
+        questionType: question.questionType,
+        topic: question.topic,
+        status: question.status,
+        isSubmitted: question.isSubmitted,
+        isEvaluated: question.isEvaluated,
+        technicalScore: question.technicalScore,
+        problemSolving: question.problemSolving,
+        communication: question.communication,
+        confidenceScore: question.confidenceScore,
+        reason: question.reason,
+        recommendation: question.recommendation,
+        improvedAnswer: question.improvedAnswer,
+        voiceTranscript: question.userAnswerText,
+        typedAnswer: question.typedAnswer,
+        code: question.userSubmittedCode,
+    })),
+});
+
+const generateReportAsync = async (sessionId, io, userId) => {
+    await Session.findByIdAndUpdate(sessionId, { $set: { reportStatus: 'generating' } });
+    try {
+        const session = await Session.findById(sessionId);
+        if (!session) return;
+        const report = await callAiService('/generate-report', { session: reportSessionPayload(session) });
+        const latestSession = await Session.findById(sessionId).select('questions');
+        const pendingAtStart = new Set(session.questions
+            .filter((question) => question.isSubmitted && !question.isEvaluated)
+            .map((question) => question._id.toString()));
+        const evaluationCompletedDuringGeneration = latestSession?.questions.some((question) =>
+            pendingAtStart.has(question._id.toString()) && question.isEvaluated
+        );
+        if (evaluationCompletedDuringGeneration) return generateReportAsync(sessionId, io, userId);
+        const updated = await Session.findByIdAndUpdate(sessionId, {
+            $set: { report, reportStatus: 'ready' },
+        }, { new: true });
+        pushSocketUpdate(io, userId || session.user, sessionId, 'REPORT_READY', 'Your interview report is ready.', updated);
+        const postSaveSession = await Session.findById(sessionId).select('questions');
+        if (postSaveSession?.questions.some((question) => pendingAtStart.has(question._id.toString()) && question.isEvaluated)) {
+            generateReportAsync(sessionId, io, userId || session.user);
+        }
+    } catch (error) {
+        const updated = await Session.findByIdAndUpdate(sessionId, { $set: { reportStatus: 'failed' } }, { new: true });
+        console.error(`Report generation failed for ${sessionId}: ${error.message}`);
+        pushSocketUpdate(io, userId || updated?.user, sessionId, 'REPORT_FAILED', 'The report could not be generated. You can retry.', updated);
+    }
+};
+
+const calculateOverallScore = async (sessionId) => {
+    const session = await Session.findById(sessionId).select('questions');
+    if (!session) return { overallScore: 0, avgTechnical: 0, avgProblemSolving: 0, avgCommunication: 0, avgConfidence: 0 };
+    const answered = session.questions.filter((question) => question.status === 'evaluated' && question.isSubmitted);
+    if (!answered.length) return { overallScore: 0, avgTechnical: 0, avgProblemSolving: 0, avgCommunication: 0, avgConfidence: 0 };
+    const averages = {
+        avgTechnical: answered.reduce((sum, q) => sum + (q.technicalScore || 0), 0) / answered.length,
+        avgProblemSolving: answered.reduce((sum, q) => sum + (q.problemSolving || 0), 0) / answered.length,
+        avgCommunication: answered.reduce((sum, q) => sum + (q.communication || 0), 0) / answered.length,
+        avgConfidence: answered.reduce((sum, q) => sum + (q.confidenceScore || 0), 0) / answered.length,
+    };
+    const perQuestionMeans = answered.map((q) => ((q.technicalScore || 0) + (q.problemSolving || 0) + (q.communication || 0) + (q.confidenceScore || 0)) / 4);
+    return {
+        overallScore: Math.round(perQuestionMeans.reduce((sum, score) => sum + score, 0) / perQuestionMeans.length),
+        ...Object.fromEntries(Object.entries(averages).map(([key, value]) => [key, Math.round(value)])),
+    };
+};
+
+const refreshScores = async (sessionId) => {
+    const metrics = await calculateOverallScore(sessionId);
+    const { overallScore, ...skillMetrics } = metrics;
+    return Session.findByIdAndUpdate(sessionId, { $set: { overallScore, metrics: skillMetrics } }, { new: true });
+};
+
+const transcribeAudio = async (audioFilePath) => {
+    const formData = new FormData();
+    formData.append('file', fs.createReadStream(audioFilePath), { filename: 'recording.webm', contentType: 'audio/webm' });
+    const response = await fetch(`${AI_SERVICE_URL}/transcribe`, {
+        method: 'POST',
+        body: formData,
+        headers: { ...formData.getHeaders(), 'x-internal-key': process.env.INTERNAL_API_KEY || '' },
+    });
+    if (!response.ok) throw new Error(`Transcription returned ${response.status}: ${await response.text()}`);
+    const data = await response.json();
+    return String(data.transcription || '').trim();
+};
+
+const generateQuestionsForSession = async (session, io) => {
+    const userId = session.user;
+    try {
+        pushSocketUpdate(io, userId, session._id, 'AI_GENERATING_QUESTIONS', `Generating ${session.questionCount} questions for ${session.jobRole || session.role}...`);
+        const aiData = await callAiService('/generate-questions', {
+            department: session.department,
+            job_category: session.jobCategory,
+            job_role: session.jobRole || session.role,
+            interviewer_designation: session.interviewerDesignation,
+            interview_round: session.interviewRound,
+            difficulty: session.difficulty || session.level,
+            count: Math.min(Number(session.questionCount) || 5, 15),
+        });
+        const questions = aiData.questions.map((question) => ({
+            questionText: typeof question === 'string' ? question : question.questionText,
+            questionType: typeof question === 'string' ? 'oral' : question.questionType,
+            topic: typeof question === 'string' ? 'General' : question.topic,
+            status: 'pending',
+        }));
+        const ready = await Session.findByIdAndUpdate(session._id, {
+            $set: { questions, status: 'in-progress', errorMessage: '' },
+        }, { new: true });
+        pushSocketUpdate(io, userId, session._id, 'QUESTIONS_READY', 'Questions generated successfully.', ready);
+    } catch (error) {
+        console.error(`Session question generation failed for ${session._id}: ${error.message}`);
+        const failed = await Session.findByIdAndUpdate(session._id, {
+            $set: { status: 'failed', errorMessage: 'AI is busy, please retry' },
+        }, { new: true });
+        pushSocketUpdate(io, userId, session._id, 'GENERATION_FAILED', 'AI is busy, please retry.', failed);
+    }
+};
+
+const scheduleEvaluationRetry = (sessionId, questionId, attempt, io, userId) => {
+    if (attempt > 5) return;
+    const timer = setTimeout(() => {
+        queueForSession(sessionId, () => processEvaluation(sessionId, questionId, null, attempt, io, userId));
+    }, 30000);
+    timer.unref?.();
+};
+
+const processEvaluation = async (sessionId, questionId, audioFilePath, attempt, io, userId) => {
+    let wasSkipped = false;
+    try {
+        let session = await Session.findById(sessionId);
+        if (!session) return;
+        let question = session.questions.id(questionId);
+        if (!question || question.isEvaluated) return;
+        let transcript = question.userAnswerText || '';
+
+        if (audioFilePath) {
+            try {
+                pushSocketUpdate(io, userId, sessionId, 'TRANSCRIBING', 'Transcribing your voice answer.');
+                transcript = await transcribeAudio(audioFilePath);
+            } catch (error) {
+                console.error(`Transcription failed for question ${questionId}: ${error.message}`);
+                transcript = '';
+            } finally {
+                removeUpload(audioFilePath);
+            }
+            question = session.questions.id(questionId);
+            const hasOtherAnswer = Boolean(question.typedAnswer?.trim() || question.userSubmittedCode?.trim());
+            if (!transcript && !hasOtherAnswer) {
+                const failed = await updateQuestion(sessionId, questionId, {
+                    status: 'failed', isSubmitted: false, isEvaluated: false,
+                    failureMessage: 'Voice transcription failed or returned no speech. Please record again.',
+                    userAnswerText: '',
+                });
+                pushSocketUpdate(io, userId, sessionId, 'TRANSCRIPTION_FAILED', 'We could not transcribe that recording. Please record your answer again.', failed);
+                return;
+            }
+            if (transcript) await updateQuestion(sessionId, questionId, { userAnswerText: transcript });
+        }
+
+        session = await Session.findById(sessionId);
+        if (!session) return;
+        question = session.questions.id(questionId);
+        if (!question || question.isEvaluated) return;
+        const skipped = question.status === 'skipped';
+        wasSkipped = skipped;
+        pushSocketUpdate(io, userId, sessionId, 'EVALUATING', 'Your answer was received. You can continue the interview.');
+
+        const result = await callAiService('/evaluate', {
+            question: question.questionText,
+            question_type: question.questionType,
+            role: session.jobRole || session.role,
+            level: session.difficulty || session.level,
+            interviewer_designation: session.interviewerDesignation,
+            interview_round: session.interviewRound,
+            topic: question.topic,
+            user_answer: question.userAnswerText,
+            typed_answer: question.typedAnswer,
+            user_code: question.userSubmittedCode,
+            skipped,
+        });
+
+        const updated = await updateQuestion(sessionId, questionId, {
+            status: skipped ? 'skipped' : 'evaluated',
+            isSubmitted: true,
+            isEvaluated: true,
+            failureMessage: '',
+            topic: result.topic || question.topic,
+            ...(skipped ? {} : {
+                technicalScore: result.technicalScore,
+                problemSolving: result.problemSolving,
+                communication: result.communication,
+                confidenceScore: result.confidence,
+            }),
+            reason: result.reason || '',
+            improvedAnswer: result.improvedAnswer || '',
+            recommendation: result.recommendation || '',
+            aiFeedback: result.reason || '',
+            idealAnswer: result.improvedAnswer || '',
+        });
+        const scored = await refreshScores(sessionId);
+        pushSocketUpdate(io, userId, sessionId, 'QUESTION_EVALUATED', 'Question feedback is ready.', scored || updated);
+        if (scored?.status === 'completed' && ['ready', 'failed'].includes(scored.reportStatus)) {
+            generateReportAsync(sessionId, io, userId);
+        }
+    } catch (error) {
+        const nextAttempt = attempt + 1;
+        const updated = await updateQuestion(sessionId, questionId, {
+            status: wasSkipped ? 'skipped' : 'evaluation-pending',
+            isSubmitted: true,
+            isEvaluated: false,
+            evaluationAttempts: nextAttempt,
+            failureMessage: error.message,
+        }).catch(() => null);
+        console.error(`Evaluation attempt ${nextAttempt} failed for question ${questionId}: ${error.message}`);
+        pushSocketUpdate(io, userId, sessionId, 'EVALUATION_PENDING', 'Evaluation is delayed. Your interview can continue; we will retry automatically.', updated);
+        if (nextAttempt <= 5) scheduleEvaluationRetry(sessionId, questionId, nextAttempt, io, userId);
+    } finally {
+        removeUpload(audioFilePath);
+    }
+};
 
 const createSession = asyncHandler(async (req, res) => {
     const { department, interviewerDesignation } = req.body;
@@ -40,7 +302,6 @@ const createSession = asyncHandler(async (req, res) => {
         throw new Error('Complete your student profile before starting an interview.');
     }
 
-    // Preserve the previous request shape while routing it through the validated wizard options.
     if (!jobRole && role) {
         jobRole = role;
         const category = jobCategories.find((item) => jobRolesByCategory[item].includes(jobRole));
@@ -63,378 +324,199 @@ const createSession = asyncHandler(async (req, res) => {
         throw new Error('Interview configuration is invalid. Please check each selection and use 3 to 15 questions.');
     }
 
-    // 1. Create the session placeholder in MongoDB
-    let session = await Session.create({
+    const session = await Session.create({
         user: userId,
         ...selected,
+        questionCount: selected.count,
         role: selected.jobRole,
         level: selected.difficulty,
         interviewType: interviewType === 'coding-mix' ? 'coding-mix' : 'oral-only',
         status: 'pending',
+        reportStatus: 'pending',
     });
-
     const io = req.app.get('io');
+    res.status(202).json({ message: 'Session created. Generating questions asynchronously...', sessionId: session._id, status: 'processing' });
 
-    // 2. Immediately respond to the client (Latency Management)
-    res.status(202).json({
-        message: 'Session created. Generating questions asynchronously...',
-        sessionId: session._id,
-        status: 'processing',
-    });
-
-    // --- ASYNCHRONOUS BACKGROUND TASK START ---
-
-    // Using a self-executing async function to run the process in the background
-    (async () => {
-        try {
-            // A. Notify the user via Socket.io that processing has started
-            pushSocketUpdate(io, userId, session._id, 'AI_GENERATING_QUESTIONS', `Generating ${count} questions for ${jobRole}...`);
-
-            // B. Call the Python AI Microservice
-            // backend/controllers/sessionController.js inside createSession
-            const aiResponse = await fetch(`${AI_SERVICE_URL}/generate-questions`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'x-internal-key': process.env.INTERNAL_API_KEY || '' },
-                body: JSON.stringify({
-                    department: selected.department,
-                    job_category: selected.jobCategory,
-                    job_role: selected.jobRole,
-                    interviewer_designation: selected.interviewerDesignation,
-                    interview_round: selected.interviewRound,
-                    difficulty: selected.difficulty,
-                    count: selected.count,
-                }),
-            });
-
-            if (!aiResponse.ok) {
-                // If the AI service returns a non-200 status
-                const errorBody = await aiResponse.text();
-                throw new Error(`AI Service error: ${aiResponse.status} - ${errorBody}`);
-            }
-
-            const aiData = await aiResponse.json();
-            const codingCount = interviewType === 'coding-mix' ? Math.floor(count * 0.2) : 0;
-            // C. Map the raw questions into the structured Mongoose sub-document format
-            const questionsArray = aiData.questions.map((qText, index) => ({
-                questionText: qText,
-                questionType: index < codingCount ? 'coding' : 'oral',
-                isEvaluated: false,
-                isSubmitted: false,
-            }));
-
-            // D. Update the session in MongoDB
-            session.questions = questionsArray;
-            session.status = 'in-progress';
-            await session.save();
-
-            // E. Push final result back to the client via Socket.io
-            pushSocketUpdate(io, userId, session._id, 'QUESTIONS_READY', 'Questions generated successfully. Starting session.', session);
-
-        } catch (error) {
-            console.error(`Session Creation Failure for ${session._id}:`, error.message);
-
-            // F. Handle failure: Update status and notify client
-            session.status = 'failed';
-            session.errorMessage = error.message;
-            await session.save();
-            pushSocketUpdate(io, userId, session._id, 'GENERATION_FAILED', `Question generation failed. Reason: ${error.message}.`);
-        }
-    })();
+    generateQuestionsForSession(session, io);
 });
 
-// @desc    Get all interview sessions for the current user
-// @route   GET /api/sessions/
-// @access  Private
+const retryQuestionGeneration = asyncHandler(async (req, res) => {
+    const session = await Session.findOne({ _id: req.params.id, user: req.user._id, deletedByStudent: { $ne: true } });
+    if (!session) {
+        res.status(404);
+        throw new Error('Session not found or user unauthorized.');
+    }
+    if (session.status !== 'failed') {
+        res.status(409);
+        throw new Error('Only a session with failed question generation can be retried.');
+    }
+    await Session.findByIdAndUpdate(session._id, { $set: { status: 'pending', errorMessage: '', questions: [] } });
+    res.status(202).json({ message: 'Question generation retry started.', sessionId: session._id, status: 'processing' });
+    generateQuestionsForSession(session, req.app.get('io'));
+});
 
 const getSessions = asyncHandler(async (req, res) => {
-    // Find all sessions for the logged-in user, sorted by newest first
-    const sessions = await Session.find({ user: req.user._id })
+    const filter = req.user.role === 'tpo' ? {} : { user: req.user._id, deletedByStudent: { $ne: true } };
+    const sessions = await Session.find(filter)
         .sort({ createdAt: -1 })
-        .select('-questions.userAnswerText -questions.userSubmittedCode'); // Exclude heavy data for list view
+        .select('-questions.userAnswerText -questions.typedAnswer -questions.userSubmittedCode');
     res.json(sessions);
 });
 
-// @desc    Get a specific session detail
-// @route   GET /api/sessions/:id
-// @access  Private
-
 const getSessionById = asyncHandler(async (req, res) => {
-    // Find session by ID and ensure it belongs to the logged-in user
-    const session = await Session.findOne({ _id: req.params.id, user: req.user._id });
-
-    if (session) {
-        res.json(session);
-    } else {
+    const filter = { _id: req.params.id };
+    if (req.user.role !== 'tpo') {
+        filter.user = req.user._id;
+        filter.deletedByStudent = { $ne: true };
+    }
+    const session = await Session.findOne(filter);
+    if (!session) {
         res.status(404);
         throw new Error('Session not found or user unauthorized.');
     }
+    res.json(session);
 });
-
-// @desc    Delete a session
-// @route   DELETE /api/sessions/:id
-// @access  Private
 
 const deleteSession = asyncHandler(async (req, res) => {
-    const session = await Session.findById(req.params.id);
-
+    const session = await Session.findOneAndUpdate(
+        { _id: req.params.id, user: req.user._id, deletedByStudent: { $ne: true } },
+        { $set: { deletedByStudent: true, deletedByStudentAt: new Date() } },
+        { new: true }
+    );
     if (!session) {
         res.status(404);
-        throw new Error('Session not found');
+        throw new Error('Session not found or user unauthorized.');
     }
-
-    // Check if the user owns this session
-    if (session.user.toString() !== req.user.id) {
-        res.status(401);
-        throw new Error('Not authorized');
-    }
-
-    await session.deleteOne();
-
-    res.status(200).json({ id: req.params.id });
+    res.status(200).json({ id: req.params.id, deletedByStudent: true });
 });
-
-const evaluateAnswerAsync = async (io, userId, sessionId, questionIndex, audioFilePath = null, code = null) => {
-    // Initialize transcription as an empty string instead of null to avoid "null" text in AI prompts
-    let transcription = ""; 
-
-    const questionIdx = typeof questionIndex === 'string' ? parseInt(questionIndex, 10) : questionIndex;
-
-    const session = await Session.findById(sessionId);
-    if (!session) {
-        console.error(`Session ${sessionId} not found`);
-        return;
-    }
-
-    const question = session.questions[questionIdx];
-    if (!question) {
-        pushSocketUpdate(io, userId, sessionId, 'EVALUATION_FAILED', `Q${questionIdx + 1} not found.`, null);
-        return;
-    }
-
-    // --- Phase 1: Transcription (Only if audio exists) ---
-    if (audioFilePath) {
-        try {
-            pushSocketUpdate(io, userId, sessionId, 'AI_TRANSCRIBING', `Transcribing audio for Q${questionIdx + 1}...`);
-            const formData = new FormData();
-            formData.append('file', fs.createReadStream(audioFilePath), {
-                filename: 'recording.webm',
-                contentType: 'audio/webm',
-            });
-
-            const transStartTime = Date.now();
-
-            const transResponse = await fetch(`${AI_SERVICE_URL}/transcribe`, {
-                method: 'POST',
-                body: formData,
-                headers: { ...formData.getHeaders(), 'x-internal-key': process.env.INTERNAL_API_KEY || '' },
-            });
-            console.log(`[METRIC] Transcription took ${Date.now() - transStartTime}ms`);
-
-            if (!transResponse.ok) throw new Error('Transcription service failed');
-
-            const transData = await transResponse.json();
-            transcription = transData.transcription || "";
-        } catch (error) {
-            console.error(`Transcription Error: ${error.message}`);
-            // We continue even if transcription fails so the code can still be evaluated
-        } finally {
-            if (audioFilePath && fs.existsSync(audioFilePath)) fs.unlinkSync(audioFilePath);
-        }
-    }
-
-    // --- Phase 2: AI Evaluation ---
-    try {
-        pushSocketUpdate(io, userId, sessionId, 'AI_EVALUATING', `AI is analyzing Q${questionIdx + 1}...`);
-
-        const evalStartTime = Date.now();   
-
-        const evalResponse = await fetch(`${AI_SERVICE_URL}/evaluate`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-internal-key': process.env.INTERNAL_API_KEY || '' },
-            body: JSON.stringify({
-                question: question.questionText,
-                question_type: question.questionType, // Tells AI if it should expect code
-                role: session.role,
-                level: session.level,
-                user_answer: transcription, // Dedicated transcription field
-                user_code: code || "",      // Dedicated code field
-            }),
-        });
-
-        const evalDuration = Date.now() - evalStartTime; 
-        console.log(`[METRIC] AI evaluation took ${evalDuration}ms`); 
-
-        if (!evalResponse.ok) throw new Error('AI Evaluation service failed');
-
-        const evalData = await evalResponse.json();
-
-        // --- Phase 3: Correct MongoDB Mapping ---
-        // Store them strictly in their respective fields
-        question.userAnswerText = transcription; 
-        question.userSubmittedCode = code || ""; 
-
-        question.technicalScore = evalData.technicalScore;
-        question.confidenceScore = evalData.confidenceScore;
-        question.aiFeedback = evalData.aiFeedback;
-        question.idealAnswer = evalData.idealAnswer;
-        question.isEvaluated = true;
-
-        // Check if all questions in the entire session are now evaluated
-        const allQuestionsEvaluated = session.questions.every(q => q.isEvaluated);
-
-        // RECALCULATION LOGIC: 
-        if (session.status === 'completed' || allQuestionsEvaluated) {
-            const scoreSummary = await calculateOverallScore(sessionId);
-
-            session.overallScore = scoreSummary.overallScore || 0;
-            session.metrics = {
-                avgTechnical: scoreSummary.avgTechnical,
-                avgConfidence: scoreSummary.avgConfidence,
-            };
-
-            if (allQuestionsEvaluated) {
-                session.status = 'completed';
-                session.endTime = session.endTime || new Date();
-            }
-
-            // Save the session (includes question update + global score update)
-            await session.save();
-
-            pushSocketUpdate(io, userId, sessionId, 'SESSION_COMPLETED', 'Scores finalized.', session);
-        } else {
-            // Normal behavior: User is still in the interview
-            await session.save();
-            pushSocketUpdate(io, userId, sessionId, 'EVALUATION_COMPLETE', `Feedback for Q${questionIdx + 1} is ready!`, session);
-        }
-
-    } catch (error) {
-        console.error(`Evaluation Error: ${error.message}`);
-        pushSocketUpdate(io, userId, sessionId, 'EVALUATION_FAILED', `Evaluation failed.`, session);
-    }
-};
-
-// @desc    Submit an answer (Audio or Code)
-// @route   POST /api/sessions/:id/submit-answer
-// @access  Private
 
 const submitAnswer = asyncHandler(async (req, res) => {
     const sessionId = req.params.id;
-    const { questionIndex, code } = req.body; // Remove submissionType if not strictly needed
+    const { questionIndex, code, typedAnswer, text } = req.body || {};
     const userId = req.user._id;
+    const audioFilePath = req.file ? path.resolve(req.file.path) : null;
+    let queued = false;
+    try {
+        const session = await Session.findOne({ _id: sessionId, user: userId, deletedByStudent: { $ne: true } });
+        if (!session) {
+            res.status(404);
+            throw new Error('Session not found or user unauthorized.');
+        }
+        const questionIdx = Number.parseInt(questionIndex, 10);
+        const question = session.questions[questionIdx];
+        if (!question || !Number.isInteger(questionIdx)) {
+            res.status(400);
+            throw new Error(`Question at index ${questionIndex} not found.`);
+        }
+        if (question.isEvaluated || (question.isSubmitted && question.status !== 'failed')) {
+            res.status(409);
+            throw new Error('This question has already been submitted.');
+        }
 
-    const session = await Session.findById(sessionId);
-
-    if (!session || session.user.toString() !== userId.toString()) {
-        res.status(404);
-        throw new Error('Session not found or user unauthorized.');
+        const normalizedText = String(typedAnswer ?? text ?? '').trim();
+        const normalizedCode = String(code || '').trim();
+        const skipped = !audioFilePath && !normalizedText && !normalizedCode;
+        const updated = await updateQuestion(sessionId, question._id, {
+            status: skipped ? 'skipped' : 'answered',
+            isSubmitted: true,
+            isEvaluated: false,
+            failureMessage: '',
+            evaluationAttempts: 0,
+            typedAnswer: normalizedText,
+            userSubmittedCode: normalizedCode,
+            userAnswerText: '',
+        });
+        const io = req.app.get('io');
+        res.status(202).json({ message: skipped ? 'Question skipped.' : 'Answer received.', status: skipped ? 'skipped' : 'received' });
+        queued = true;
+        pushSocketUpdate(io, userId, sessionId, 'ANSWER_RECEIVED', skipped ? 'Question skipped.' : 'Answer received. Evaluation will run in the background.', updated);
+        queueForSession(sessionId, () => processEvaluation(sessionId, question._id, audioFilePath, 0, io, userId));
+    } finally {
+        if (!queued) removeUpload(audioFilePath);
     }
-
-    const questionIdx = parseInt(questionIndex, 10);
-    const question = session.questions[questionIdx];
-
-    if (!question) {
-        res.status(400);
-        throw new Error(`Question at index ${questionIdx} not found.`);
-    }
-
-    // --- NEW UNIFIED LOGIC ---
-    let audioFilePath = null;
-    if (req.file) {
-        audioFilePath = path.join(process.cwd(), req.file.path);
-    }
-
-    // We no longer error out if one is missing; 
-    // we take whatever is provided (audio, code, or both).
-    const codeSubmission = code || null;
-
-    // 1. Update status in DB
-    question.isSubmitted = true;
-    await session.save();
-
-    // 2. Respond immediately
-    res.status(202).json({
-        message: 'Answer received. Processing asynchronously...',
-        status: 'received',
-    });
-
-    const io = req.app.get('io');
-
-    // 3. Start AI processing with BOTH potential inputs
-    evaluateAnswerAsync(io, userId, sessionId, questionIdx, audioFilePath, codeSubmission);
 });
 
-
-const calculateOverallScore = async (sessionId) => {
-    const results = await Session.aggregate([
-        { $match: { _id: new mongoose.Types.ObjectId(sessionId) } },
-        { $unwind: '$questions' },
-        // REMOVED: { $match: { 'questions.isSubmitted': true } } 
-        // We now keep all questions to ensure they are part of the average.
-        {
-            $group: {
-                _id: '$_id',
-                // If a question is evaluated, use its score; otherwise, use 0.
-                avgTechnical: {
-                    $avg: { $cond: [{ $eq: ['$questions.isEvaluated', true] }, '$questions.technicalScore', 0] }
-                },
-                avgConfidence: {
-                    $avg: { $cond: [{ $eq: ['$questions.isEvaluated', true] }, '$questions.confidenceScore', 0] }
-                }
-            }
-        },
-        {
-            $project: {
-                _id: 0,
-                // Overall score is the average of the technical and confidence averages across ALL questions.
-                overallScore: { $round: [{ $avg: ['$avgTechnical', '$avgConfidence'] }, 0] },
-                avgTechnical: { $round: ['$avgTechnical', 0] },
-                avgConfidence: { $round: ['$avgConfidence', 0] },
-            }
-        }
-    ]);
-
-    return results[0] || { overallScore: 0, avgTechnical: 0, avgConfidence: 0 };
+const waitForEvaluations = async (sessionId, maxWaitMs = 20000) => {
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < maxWaitMs) {
+        const session = await Session.findById(sessionId).select('questions');
+        const pending = session?.questions.some((question) =>
+            question.isSubmitted && !question.isEvaluated && ['answered', 'skipped', 'evaluation-pending'].includes(question.status)
+        );
+        if (!pending) return;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+    }
 };
-// @desc    End the session early
-// @route   POST /api/sessions/:id/end
-// @access  Private
+
+const finalizeSessionAsync = async (sessionId, io, userId) => {
+    await waitForEvaluations(sessionId);
+    const scores = await calculateOverallScore(sessionId);
+    const completed = await Session.findByIdAndUpdate(sessionId, {
+        $set: {
+            overallScore: scores.overallScore,
+            metrics: {
+                avgTechnical: scores.avgTechnical,
+                avgProblemSolving: scores.avgProblemSolving,
+                avgCommunication: scores.avgCommunication,
+                avgConfidence: scores.avgConfidence,
+            },
+            status: 'completed',
+        },
+    }, { new: true });
+    if (!completed) return;
+    pushSocketUpdate(io, userId, sessionId, 'SESSION_COMPLETED', 'Interview complete. Your report is being prepared.', completed);
+    generateReportAsync(sessionId, io, userId);
+};
+
 const endSession = asyncHandler(async (req, res) => {
     const sessionId = req.params.id;
     const userId = req.user._id;
-
-    const session = await Session.findById(sessionId);
-
-    if (!session || session.user.toString() !== userId.toString()) {
+    const session = await Session.findOne({ _id: sessionId, user: userId, deletedByStudent: { $ne: true } });
+    if (!session) {
         res.status(404);
         throw new Error('Session not found or user unauthorized.');
     }
-    const isProcessing = session.questions.some(q => q.isSubmitted && !q.isEvaluated);
-    // if (isProcessing) {
-    //     res.status(400);
-    //     throw new Error('Cannot end interview while AI is processing answers.');
-    // }
     if (session.status === 'completed') {
         res.status(400);
         throw new Error('Session is already completed.');
     }
+    if (session.status === 'finalizing') {
+        return res.status(202).json({ message: 'Session finalization is already in progress.', sessionId, status: 'finalizing' });
+    }
 
-    // Calculate scores for evaluated questions
-    const scoreSummary = await calculateOverallScore(sessionId);
-
-    session.overallScore = scoreSummary.overallScore || 0;
-    session.status = 'completed';
-    session.endTime = new Date();
-    session.metrics = {
-        avgTechnical: scoreSummary.avgTechnical,
-        avgConfidence: scoreSummary.avgConfidence,
-    };
-
-    await session.save();
-
+    const completed = await Session.findByIdAndUpdate(sessionId, {
+        $set: {
+            status: 'finalizing',
+            endTime: new Date(),
+            reportStatus: 'generating',
+        },
+    }, { new: true });
     const io = req.app.get('io');
-    pushSocketUpdate(io, userId, sessionId, 'SESSION_COMPLETED', 'Interview session ended early.', session);
+    res.json({ message: 'Session ended successfully.', session: completed });
+    finalizeSessionAsync(sessionId, io, userId).catch((error) => {
+        console.error(`Session finalization failed for ${sessionId}: ${error.message}`);
+        Session.findByIdAndUpdate(sessionId, { $set: { status: 'completed', reportStatus: 'failed' } }).catch(() => {});
+    });
+});
 
-    res.json({ message: 'Session ended successfully.', session });
+const regenerateReport = asyncHandler(async (req, res) => {
+    const filter = { _id: req.params.id };
+    if (req.user.role !== 'tpo') {
+        filter.user = req.user._id;
+        filter.deletedByStudent = { $ne: true };
+    }
+    const session = await Session.findOne(filter);
+    if (!session) {
+        res.status(404);
+        throw new Error('Session not found or user unauthorized.');
+    }
+    if (session.status !== 'completed') {
+        res.status(409);
+        throw new Error('The interview must be completed before its report can be regenerated.');
+    }
+    await Session.findByIdAndUpdate(session._id, { $set: { reportStatus: 'generating' } });
+    res.status(202).json({ message: 'Report regeneration started.', reportStatus: 'generating' });
+    generateReportAsync(session._id, req.app.get('io'), session.user);
 });
 
 export {
@@ -444,7 +526,7 @@ export {
     submitAnswer,
     endSession,
     calculateOverallScore,
-    deleteSession
+    deleteSession,
+    regenerateReport,
+    retryQuestionGeneration,
 };
-
-

@@ -97,6 +97,26 @@ export const endSession = createAsyncThunk('sessions/endSession', async (session
     }
 })
 
+export const regenerateReport = createAsyncThunk('sessions/regenerateReport', async (sessionId, thunkAPI) => {
+    try {
+        const response = await api.post(`/${sessionId}/report/regenerate`);
+        return response.data;
+    } catch (error) {
+        const message = (error.response && error.response.data && error.response.data.message) || error.message || error.toString();
+        return thunkAPI.rejectWithValue(message);
+    }
+})
+
+export const retryQuestionGeneration = createAsyncThunk('sessions/retryQuestionGeneration', async (sessionId, thunkAPI) => {
+    try {
+        const response = await api.post(`/${sessionId}/questions/retry`);
+        return response.data;
+    } catch (error) {
+        const message = (error.response && error.response.data && error.response.data.message) || error.message || error.toString();
+        return thunkAPI.rejectWithValue(message);
+    }
+})
+
 export const sessionSlice = createSlice({
     name: 'sessions',
     initialState,
@@ -116,16 +136,7 @@ export const sessionSlice = createSlice({
             }
 
             if (session && state.activeSession && state.activeSession._id === sessionId) {
-                state.activeSession.questions = state.activeSession.questions.map((currentQ, index) => {
-                    const incomingQ = session.questions[index];
-                    if (!incomingQ) return currentQ;
-                    if (incomingQ.isEvaluated) return incomingQ;
-                    if (currentQ.isSubmitted && !incomingQ.isSubmitted) return currentQ;
-                    return incomingQ;
-                });
-                state.activeSession.overallScore = session.overallScore;
-                state.activeSession.status = session.status;
-                state.activeSession.metrics = session.metrics;
+                state.activeSession = session;
             }
         },
         setActiveSession: (state, action) => {

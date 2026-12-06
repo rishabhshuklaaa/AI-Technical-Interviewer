@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
+import { academicYears } from "../Config/interviewOptions.js";
 
 // User Schema
 const userSchema=mongoose.Schema({
@@ -28,12 +29,14 @@ const userSchema=mongoose.Schema({
     },
     department:{type:String,enum:["CSE","IT","AI/ML","ECE","Mechanical","Civil","Electrical","BBA","MBA","Others"]},
     rollNumber:{type:String,trim:true},
-    year:{type:Number,min:1,max:6},
+    year:{type:Number,enum:academicYears,min:1,max:4},
     cgpa:{type:Number,min:0,max:10},
     profileCompleted:{type:Boolean,default:false},
 },{
     timestamps:true
 })
+
+userSchema.index({ role: 1, department: 1 });
 
 // Password hashing middleware
 userSchema.pre("save", async function () {

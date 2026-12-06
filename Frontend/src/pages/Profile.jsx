@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
-import { departments } from '../config/interviewOptions';
+import { academicYears, departments } from '../config/interviewOptions';
 import { updateProfile, reset } from '../features/auth/authSlice';
 
-const Profile = ({ required = false }) => {
+const Profile = ({ required = false, yearOptions = academicYears }) => {
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const { user, isSuccess, isError, message, isProfileLoading } = useSelector((state) => state.auth);
@@ -55,7 +55,7 @@ const Profile = ({ required = false }) => {
           <Field label="Year">
             <select required name="year" value={formData.year} onChange={handleChange} className={inputClass}>
               <option value="">Choose year</option>
-              {[1, 2, 3, 4, 5, 6].map((year) => <option key={year} value={year} className="bg-slate-900">Year {year}</option>)}
+              {yearOptions.map((year) => <option key={year} value={year} className="bg-slate-900">Year {year}</option>)}
             </select>
           </Field>
           <Field label="CGPA (optional)">

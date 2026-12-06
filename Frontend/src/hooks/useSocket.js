@@ -1,7 +1,7 @@
 
 import { useEffect, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { getSessions, socketUpdateSession } from '../features/sessions/sessionSlice';
+import { getSessionById, getSessions, socketUpdateSession } from '../features/sessions/sessionSlice';
 import { useNavigate } from 'react-router-dom';
 import io from 'socket.io-client';
 
@@ -35,6 +35,9 @@ const useSocket = () => {
         
         dispatch(socketUpdateSession(payload));
         if (payload.status === 'GENERATION_FAILED') dispatch(getSessions());
+        if (['QUESTION_EVALUATED', 'SESSION_COMPLETED', 'REPORT_READY', 'REPORT_FAILED', 'EVALUATION_PENDING', 'TRANSCRIPTION_FAILED'].includes(payload.status)) {
+          dispatch(getSessionById(payload.sessionId));
+        }
         if (payload.status === 'QUESTIONS_READY') {
             navigate(`/interview/${payload.sessionId}`);
         }

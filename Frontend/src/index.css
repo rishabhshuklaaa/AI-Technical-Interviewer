@@ -24,3 +24,139 @@ body::-webkit-scrollbar,
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+.auth-showcase {
+  background: linear-gradient(145deg, #090d18 0%, #070a13 55%, #0b1020 100%);
+}
+
+.auth-panel {
+  background: radial-gradient(ellipse at 80% 20%, rgba(45, 212, 191, 0.055), transparent 38%), #050509;
+}
+
+.auth-glow {
+  position: absolute;
+  width: 25rem;
+  height: 25rem;
+  border-radius: 9999px;
+  filter: blur(100px);
+  opacity: .16;
+  pointer-events: none;
+  animation: auth-glow-drift 14s ease-in-out infinite alternate;
+}
+
+.auth-glow-one {
+  background: #4f46e5;
+  top: -9rem;
+  right: -7rem;
+}
+
+.auth-glow-two {
+  background: #14b8a6;
+  bottom: -12rem;
+  left: -11rem;
+  animation-delay: -7s;
+}
+
+.auth-segment-pill {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  bottom: 6px;
+  width: calc(50% - 3px);
+  border-radius: 0.75rem;
+  background: linear-gradient(110deg, #0f766e, #4f46e5);
+  box-shadow: 0 8px 28px rgba(20, 184, 166, .13);
+  transition: transform 300ms cubic-bezier(.2,.8,.2,1);
+}
+
+.auth-segment-tpo {
+  transform: translateX(100%);
+}
+
+.auth-form-enter {
+  animation: auth-form-in 230ms ease-out both;
+}
+
+.wave-bar {
+  display: block;
+  width: 3px;
+  height: 9px;
+  border-radius: 9999px;
+  background: #5eead4;
+  animation: auth-wave 800ms ease-in-out infinite alternate;
+}
+
+.wave-bar-tall { height: 19px; animation-delay: 120ms; }
+.wave-bar-mid { height: 13px; animation-delay: 260ms; }
+
+@keyframes auth-form-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes auth-glow-drift {
+  from { transform: translate3d(-8px, -4px, 0) scale(.96); }
+  to { transform: translate3d(16px, 12px, 0) scale(1.04); }
+}
+
+@keyframes auth-wave {
+  from { transform: scaleY(.6); opacity: .65; }
+  to { transform: scaleY(1); opacity: 1; }
+}
+
+.avatar-orbit-active { animation: avatar-orbit-pulse 1.5s ease-out infinite; }
+.avatar-mouth { transform-origin: center; animation: avatar-mouth-move .24s ease-in-out infinite alternate; }
+
+@keyframes avatar-orbit-pulse {
+  0% { transform: scale(.98); opacity: .85; }
+  100% { transform: scale(1.12); opacity: 0; }
+}
+
+@keyframes avatar-mouth-move {
+  from { transform: scaleY(.55); }
+  to { transform: scaleY(1.25); }
+}
+
+.report-card, .score-ring {
+  background-color: rgba(255, 255, 255, .035);
+  border: 1px solid rgba(255, 255, 255, .08);
+}
+
+.score-ring {
+  width: 9rem;
+  height: 9rem;
+  display: grid;
+  place-items: center;
+  border-radius: 9999px;
+  background: conic-gradient(var(--score-color) var(--score), rgba(255,255,255,.08) 0);
+  position: relative;
+}
+
+.score-ring::before {
+  content: '';
+  position: absolute;
+  inset: .55rem;
+  border-radius: inherit;
+  background: #090d14;
+}
+
+.score-ring > div { position: relative; z-index: 1; }
+
+@media print {
+  @page { margin: 14mm; }
+  html, body, #root { width: auto; height: auto; overflow: visible !important; background: #fff !important; }
+  body, .report-page { background: #fff !important; color: #111827 !important; }
+  .tpo-student-report { background: #fff !important; color: #111827 !important; min-height: 0 !important; padding: 0 !important; }
+  body * { color: #111827 !important; box-shadow: none !important; }
+  .print-hide, nav, button { display: none !important; }
+  .report-page { min-height: 0 !important; padding: 0 !important; }
+  .report-card, .score-ring { background: #fff !important; border-color: #d1d5db !important; }
+  .tpo-student-report section, .tpo-student-report header, .tpo-student-report [class*="bg-white"], .tpo-student-report [class*="bg-gradient"] { background: #fff !important; border-color: #d1d5db !important; }
+  .score-ring::before { background: #fff !important; }
+  .review-question .review-detail-body { display: grid !important; }
+  .review-question:not([open]) > .review-detail-body { display: grid !important; }
+  .review-question { break-inside: avoid; page-break-inside: avoid; }
+  .report-page section, .report-page article { break-inside: avoid; page-break-inside: avoid; }
+  .tpo-student-report section, .tpo-student-report header { break-inside: avoid; page-break-inside: avoid; }
+  .report-page canvas { max-width: 100% !important; }
+}
