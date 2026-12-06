@@ -63,7 +63,7 @@ const Header = () => {
           </Link>
                 <div className="flex items-center space-x-3 bg-white/5 px-4 py-2 rounded-full border border-white/10">
                   <div className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse shadow-[0_0_10px_#22c55e]"></div>
-                  <span className="text-[10px] font-black text-white/80 uppercase tracking-widest">{user.name.split(' ')[0]}</span>
+                  <span className="text-[10px] font-black text-white/80 uppercase tracking-widest">{user?.name ? user.name.split(' ')[0] : 'User'}</span>
                 </div>
 
                 <button 

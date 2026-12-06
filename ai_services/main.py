@@ -21,9 +21,9 @@ load_dotenv()
 # Configuration
 AI_SERVICE_PORT = int(os.getenv("AI_SERVICE_PORT", 8000))
 OLLAMA_MODEL_NAME = os.getenv("OLLAMA_MODEL_NAME", "phi3")
-GROQ_MODEL_NAME = os.getenv("GROQ_MODEL_NAME", "llama-3.1-8b-instant")
+GROQ_MODEL_NAME = os.getenv("GROQ_MODEL_NAME", "openai/gpt-oss-20b")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-ENVIRONMENT = os.getenv("ENVIRONMENT", "local")
+ENVIRONMENT = os.getenv("ENVIRONMENT", "production")
 
 app = FastAPI(title="AI Interviewer Microservice", version="1.0")
 
@@ -178,6 +178,7 @@ async def evaluate(request: EvaluationRequest):
         try:
             data = json.loads(response_text.strip())
         except:
+            print(f"[METRIC] Fallback JSON parse triggered")
             fixed = re.sub(r'[\r\n\t]', ' ', response_text)
             data = json.loads(fixed)
 

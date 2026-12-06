@@ -185,11 +185,14 @@ const evaluateAnswerAsync = async (io, userId, sessionId, questionIndex, audioFi
             const formData = new FormData();
             formData.append('file', fs.createReadStream(audioFilePath));
 
+            const transStartTime = Date.now();
+
             const transResponse = await fetch(`${AI_SERVICE_URL}/transcribe`, {
                 method: 'POST',
                 body: formData,
                 headers: formData.getHeaders(),
             });
+            console.log(`[METRIC] Transcription took ${Date.now() - transStartTime}ms`);
 
             if (!transResponse.ok) throw new Error('Transcription service failed');
 
@@ -207,6 +210,8 @@ const evaluateAnswerAsync = async (io, userId, sessionId, questionIndex, audioFi
     try {
         pushSocketUpdate(io, userId, sessionId, 'AI_EVALUATING', `AI is analyzing Q${questionIdx + 1}...`);
 
+        const evalStartTime = Date.now();   
+
         const evalResponse = await fetch(`${AI_SERVICE_URL}/evaluate`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -219,6 +224,9 @@ const evaluateAnswerAsync = async (io, userId, sessionId, questionIndex, audioFi
                 user_code: code || "",      // Dedicated code field
             }),
         });
+
+        const evalDuration = Date.now() - evalStartTime; 
+        console.log(`[METRIC] AI evaluation took ${evalDuration}ms`); 
 
         if (!evalResponse.ok) throw new Error('AI Evaluation service failed');
 
@@ -365,10 +373,10 @@ const endSession = asyncHandler(async (req, res) => {
         throw new Error('Session not found or user unauthorized.');
     }
     const isProcessing = session.questions.some(q => q.isSubmitted && !q.isEvaluated);
-    if (isProcessing) {
-        res.status(400);
-        throw new Error('Cannot end interview while AI is processing answers.');
-    }
+    // if (isProcessing) {
+    //     res.status(400);
+    //     throw new Error('Cannot end interview while AI is processing answers.');
+    // }
     if (session.status === 'completed') {
         res.status(400);
         throw new Error('Session is already completed.');

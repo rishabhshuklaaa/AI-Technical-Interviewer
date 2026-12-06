@@ -1,6 +1,6 @@
 # dependencies
 node_modules/
-venv/
+env/
 
 # python
 __pycache__/

@@ -40,6 +40,9 @@ function InterviewRunner() {
   const timerIntervalRef = useRef(null);
   const isSwitchingRef = useRef(false);
 
+  const endingRef = useRef(false);
+  const warningRef = useRef(0);
+
   useEffect(() => {
     if (activeSession?.role) {
       setSelectedLanguage(ROLE_LANGUAGE_MAP[activeSession.role] || "javascript");
@@ -54,28 +57,48 @@ function InterviewRunner() {
     dispatch(getSessionById(sessionId));
   }, [dispatch, sessionId]);
 
+  // useEffect(() => {
+  //   const handleVisibilityChange = () => {
+  //     if (document.hidden) {
+  //       if (isSwitchingRef.current) return;
+  //       isSwitchingRef.current = true;
+  //       setWarningCount((prev) => {
+  //         const newCount = prev + 1;
+  //         if (newCount >= 3) {
+  //           autoSubmitDueToBreach();
+  //         } else {
+  //           toast.error(`⚠️ Security Breach ${newCount}/3`, { position: "top-center", theme: "dark" });
+  //         }
+  //         return newCount;
+  //       });
+  //     } else {
+  //       isSwitchingRef.current = false;
+  //     }
+  //   };
+  //   document.addEventListener("visibilitychange", handleVisibilityChange);
+  //   return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  // }, [sessionId]);
   useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        if (isSwitchingRef.current) return;
-        isSwitchingRef.current = true;
-        setWarningCount((prev) => {
-          const newCount = prev + 1;
-          if (newCount >= 3) {
-            autoSubmitDueToBreach();
-          } else {
-            toast.error(`⚠️ Security Breach ${newCount}/3`, { position: "top-center", theme: "dark" });
-          }
-          return newCount;
-        });
+  const handleVisibilityChange = () => {
+    if (document.hidden) {
+      if (isSwitchingRef.current || endingRef.current) return;
+      isSwitchingRef.current = true;
+      warningRef.current += 1;
+      const n = warningRef.current;
+      setWarningCount(n);
+      if (n >= 3) {
+        toast.error("Interview ended due to security breaches.", { position: "top-center", theme: "dark" });
+        finishSession(`/review/${sessionId}`);
       } else {
-        isSwitchingRef.current = false;
+        toast.error(`⚠️ Security Breach ${n}/3`, { position: "top-center", theme: "dark" });
       }
-    };
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
-  }, [sessionId]);
-
+    } else {
+      isSwitchingRef.current = false;
+    }
+  };
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+}, [sessionId]);
   const currentQuestion = activeSession?.questions?.[currentQuestionIndex];
   const isQuestionLocked = currentQuestion?.isSubmitted === true || submittedLocal[currentQuestionIndex] === true;
   const isProcessing = isQuestionLocked && !currentQuestion?.isEvaluated;
@@ -90,13 +113,36 @@ function InterviewRunner() {
     }
   };
 
-  const handleFinishInterview = () => {
-    if (!window.confirm("Complete this interview session?")) return;
-    dispatch(endSession(sessionId)).unwrap().then(() => {
-      localStorage.removeItem(`drafts_${sessionId}`);
-      navigate(`/review/${sessionId}`);
-    }).catch(() => toast.error("Processing result..."));
-  };
+  // const handleFinishInterview = () => {
+  //   if (!window.confirm("Complete this interview session?")) return;
+  //   dispatch(endSession(sessionId)).unwrap().then(() => {
+  //     localStorage.removeItem(`drafts_${sessionId}`);
+  //     navigate(`/review/${sessionId}`);
+  //   }).catch(() => toast.error("Processing result..."));
+  // };
+
+  const finishSession = async (goTo) => {
+  if (endingRef.current) return;          
+  endingRef.current = true;
+  try {
+    await dispatch(endSession(sessionId)).unwrap();
+  } catch (err) {
+    const msg = typeof err === 'string' ? err : err?.message || '';
+    if (!msg.toLowerCase().includes('already completed')) {
+      endingRef.current = false;          // asli error: dobara try karne do
+      toast.error(msg || 'Could not end the interview. Try again.');
+      return;
+    }
+    
+  }
+  localStorage.removeItem(`drafts_${sessionId}`);
+  navigate(goTo);
+};
+
+const handleFinishInterview = () => {
+  if (!window.confirm("Complete this interview session?")) return;
+  finishSession(`/review/${sessionId}`);
+};
 
   const updateDraftCode = (newCode) => {
     if (isQuestionLocked) return;
@@ -145,9 +191,9 @@ function InterviewRunner() {
     });
   };
 
-  const autoSubmitDueToBreach = () => {
-    dispatch(endSession(sessionId)).unwrap().then(() => { navigate('/'); });
-  };
+  // const autoSubmitDueToBreach = () => {
+  //   dispatch(endSession(sessionId)).unwrap().then(() => { navigate('/'); });
+  // };
 
   if (!activeSession) return <div className="h-screen flex items-center justify-center bg-[#050509] text-white">Loading Engine...</div>;
 
