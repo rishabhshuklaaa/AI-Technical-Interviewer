@@ -118,6 +118,18 @@ def require_internal_key(value: Optional[str]) -> None:
         raise HTTPException(status_code=401, detail="Not authorized")
 
 
+def normalize_report_list(value: Any, limit: int) -> list[str]:
+    """Keep a model-returned string as one report item instead of iterating its characters."""
+    values = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    result: list[str] = []
+    for item in values:
+        if not isinstance(item, str):
+            continue
+        parts = re.split(r"[\n;•]+", item)
+        result.extend(part.strip().lstrip("-* ").strip() for part in parts if part.strip().lstrip("-* ").strip())
+    return result[:limit]
+
+
 def _status_code(error: Exception) -> Optional[int]:
     return getattr(error, "status_code", None)
 
@@ -418,10 +430,10 @@ def generate_report(request: ReportRequest, x_internal_key: Optional[str] = Head
         data["readinessLevel"] = readiness
         data["overallReason"] = " ".join(str(data.get("overallReason", "")).split()[:90])
         data["verdict"] = "\n".join(str(data.get("verdict", "")).splitlines()[:5])
-        data["focusAreas"] = list(data.get("focusAreas") or [])[:3]
-        data["studySuggestions"] = list(data.get("studySuggestions") or [])[:5]
-        data["strengths"] = list(data.get("strengths") or [])[:5]
-        data["weaknesses"] = list(data.get("weaknesses") or [])[:5]
+        data["focusAreas"] = normalize_report_list(data.get("focusAreas"), 3)
+        data["studySuggestions"] = normalize_report_list(data.get("studySuggestions"), 5)
+        data["strengths"] = normalize_report_list(data.get("strengths"), 5)
+        data["weaknesses"] = normalize_report_list(data.get("weaknesses"), 5)
         data["topicAnalysis"] = list(data.get("topicAnalysis") or [])
         return ReportResponse(**data)
     except Exception as error:

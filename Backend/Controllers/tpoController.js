@@ -128,6 +128,7 @@ const parseStudentFilters = (query) => {
 const reportStringList = (value) => {
     const ignored = new Set(['none', 'insufficient data']);
     const values = Array.isArray(value) ? value : value == null ? [] : [value];
+    if (values.length > 1 && values.every((item) => typeof item === 'string' && item.length === 1)) return [];
     return values.flatMap((item) => typeof item === 'string'
         ? item.split(/[\n;•]+/).map((part) => part.replace(/^\s*[-*]\s*/, '').trim()).filter((part) => part && !ignored.has(part.toLowerCase()))
         : []);
@@ -428,6 +429,7 @@ const getStudentDetail = asyncHandler(async (req, res) => {
     res.json({
         student: { ...student.toObject(), registeredAt: student.createdAt },
         readiness,
+        reportTextIncomplete: [latest?.report?.strengths, latest?.report?.weaknesses, latest?.report?.focusAreas, latest?.report?.studySuggestions].some((items) => Array.isArray(items) && items.length > 1 && items.every((item) => typeof item === 'string' && item.length === 1)),
         latestScore: latest?.overallScore ?? null,
         bestScore: result.best?.[0]?.score ?? null,
         attempts: result.history?.length || 0,

@@ -21,6 +21,7 @@ const average = (questions, key) => {
   if (!evaluated.length) return 0;
   return Math.round(evaluated.reduce((sum, question) => sum + (question[key] || 0), 0) / evaluated.length);
 };
+const hasFragmentedReportText = (value) => Array.isArray(value) && value.length > 1 && value.every((item) => typeof item === 'string' && item.length === 1);
 
 const SessionReview = () => {
   const { sessionId } = useParams();
@@ -112,6 +113,7 @@ const SessionReview = () => {
   if (!session) return <div className="min-h-screen bg-[#050509] flex items-center justify-center text-white/60">{error || 'Session not found.'}</div>;
 
   const reportReady = reportStatus === 'ready' && Boolean(report);
+  const needsReportRepair = [report?.strengths, report?.weaknesses, report?.focusAreas, report?.studySuggestions].some(hasFragmentedReportText);
   const pendingEvaluation = questions.some((question) => question.status === 'answered' || question.status === 'evaluation-pending' || (question.status === 'skipped' && !question.isEvaluated));
   const score = Math.round(session.overallScore || 0);
   const noAnswers = counts.answered === 0;
@@ -123,11 +125,12 @@ const SessionReview = () => {
           <Link to={user?.role === 'tpo' ? '/tpo' : '/student'} className="text-xs text-white/45 hover:text-teal-200">← Back to {user?.role === 'tpo' ? 'TPO portal' : 'interviews'}</Link>
           <div className="flex gap-3">
             <button onClick={() => window.print()} className="rounded-full border border-white/10 px-4 py-2.5 text-xs font-semibold text-white/70 hover:border-teal-200/40 hover:text-white">Download PDF</button>
-            {reportStatus === 'failed' && <button onClick={onRegenerate} disabled={regenerating} className="rounded-full bg-teal-300 px-4 py-2.5 text-xs font-bold text-[#050509] disabled:opacity-50">{regenerating ? 'Retrying…' : 'Regenerate report'}</button>}
+            {(reportStatus === 'failed' || needsReportRepair) && <button onClick={onRegenerate} disabled={regenerating} className="rounded-full bg-teal-300 px-4 py-2.5 text-xs font-bold text-[#050509] disabled:opacity-50">{regenerating ? 'Retrying…' : 'Regenerate report'}</button>}
           </div>
         </div>
 
         {reportStatus === 'generating' || reportStatus === 'pending' ? <div className="mb-7 rounded-2xl border border-indigo-300/15 bg-indigo-300/[0.06] px-5 py-4 text-sm text-indigo-100/75">Your report is being prepared. You can leave this page and return later.</div> : null}
+        {needsReportRepair && reportStatus === 'ready' && <div role="status" className="print-hide mb-7 rounded-2xl border border-amber-300/15 bg-amber-300/[0.05] px-5 py-4 text-sm text-amber-100/80">Some report text was saved incompletely. Regenerate this report to restore the full strengths and growth areas.</div>}
         {pendingEvaluation && reportReady && <div className="print-hide mb-7 rounded-2xl border border-amber-300/15 bg-amber-300/[0.05] px-5 py-4 text-xs text-amber-100/70">Some answer evaluations are still pending. The report will refresh when they finish.</div>}
         {reportStatus === 'failed' && <div role="alert" className="mb-7 rounded-2xl border border-rose-300/20 bg-rose-300/[0.06] px-5 py-4 text-sm text-rose-100/80">{error || 'The report could not be generated.'} Use Regenerate report to try again.</div>}
         {error && reportStatus !== 'failed' && <div role="alert" className="print-hide mb-7 rounded-2xl border border-rose-300/20 bg-rose-300/[0.06] px-5 py-4 text-sm text-rose-100/80">{error}</div>}
