@@ -42,6 +42,38 @@ export const fetchTpoInsights = createAsyncThunk('tpo/insights', async ({ depart
 export const fetchTpoStudents = createAsyncThunk('tpo/students', async (params = {}, thunkAPI) => {
   try { return (await api.get('students', { params })).data; } catch (error) { return rejectMessage(error, thunkAPI); }
 });
+export const fetchTpoAttention = createAsyncThunk('tpo/attention', async (_, thunkAPI) => {
+  try { return (await api.get('attention')).data; } catch (error) { return rejectMessage(error, thunkAPI); }
+});
+export const fetchTpoLeaderboard = createAsyncThunk('tpo/leaderboard', async (_, thunkAPI) => {
+  try { return (await api.get('leaderboard')).data; } catch (error) { return rejectMessage(error, thunkAPI); }
+});
+export const fetchTpoTrend = createAsyncThunk('tpo/trend', async (_, thunkAPI) => {
+  try { return (await api.get('trend')).data; } catch (error) { return rejectMessage(error, thunkAPI); }
+});
+export const fetchTpoTopics = createAsyncThunk('tpo/topics', async (_, thunkAPI) => {
+  try { return (await api.get('topics')).data; } catch (error) { return rejectMessage(error, thunkAPI); }
+});
+export const fetchTpoBreakdown = createAsyncThunk('tpo/breakdown', async (by = 'role', thunkAPI) => {
+  try { return (await api.get('breakdown', { params: { by } })).data; } catch (error) { return rejectMessage(error, thunkAPI); }
+});
+export const fetchTpoActivity = createAsyncThunk('tpo/activity', async (_, thunkAPI) => {
+  try { return (await api.get('activity', { params: { limit: 10 } })).data; } catch (error) { return rejectMessage(error, thunkAPI); }
+});
+export const exportTpoStudents = createAsyncThunk('tpo/exportStudents', async (params = {}, thunkAPI) => {
+  try {
+    const response = await api.get('students/export', { params, responseType: 'blob' });
+    const blobUrl = URL.createObjectURL(response.data);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = response.headers['content-disposition']?.match(/filename="?([^";]+)"?/)?.[1] || `tpo-students-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(blobUrl);
+    return true;
+  } catch (error) { return rejectMessage(error, thunkAPI); }
+});
 export const fetchTpoStudent = createAsyncThunk('tpo/student', async (id, thunkAPI) => {
   try { return (await api.get(`students/${id}`)).data; } catch (error) { return rejectMessage(error, thunkAPI); }
 });
@@ -64,6 +96,12 @@ const initialState = {
   departments: null,
   skills: null,
   insights: null,
+  attention: [],
+  leaderboard: { top: [], support: [] },
+  trend: null,
+  topics: null,
+  breakdown: null,
+  activity: [],
   students: [],
   studentPage: 1,
   studentTotal: 0,
@@ -92,6 +130,15 @@ const tpoSlice = createSlice({
     bind(fetchTpoDepartments, 'departments', 'departments');
     bind(fetchTpoSkills, 'skills', 'skills');
     bind(fetchTpoInsights, 'insights', 'insights');
+    bind(fetchTpoAttention, 'attention', 'attention', (payload) => payload.students || []);
+    bind(fetchTpoLeaderboard, 'leaderboard', 'leaderboard', (payload) => ({ top: payload.top || [], support: payload.support || [] }));
+    bind(fetchTpoTrend, 'trend', 'trend');
+    bind(fetchTpoTopics, 'topics', 'topics');
+    bind(fetchTpoBreakdown, 'breakdown', 'breakdown');
+    bind(fetchTpoActivity, 'activity', 'activity', (payload) => payload.activity || []);
+    builder.addCase(exportTpoStudents.pending, (state) => { state.loading.exportStudents = true; delete state.errors.exportStudents; });
+    builder.addCase(exportTpoStudents.fulfilled, (state) => { state.loading.exportStudents = false; });
+    builder.addCase(exportTpoStudents.rejected, (state, action) => { state.loading.exportStudents = false; state.errors.exportStudents = action.payload || action.error.message; });
     builder.addCase(fetchTpoStudents.pending, (state) => { state.loading.students = true; delete state.errors.students; });
     builder.addCase(fetchTpoStudents.fulfilled, (state, action) => {
       state.loading.students = false;

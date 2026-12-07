@@ -80,9 +80,10 @@ body::-webkit-scrollbar,
 }
 
 .tpo-dashboard-enter { animation: tpo-dashboard-enter .42s ease-out both; }
+.tpo-tab-enter { animation: tpo-dashboard-enter .28s ease-out both; }
 
 @media (prefers-reduced-motion: reduce) {
-  .tpo-dashboard-enter { animation: none; }
+  .tpo-dashboard-enter, .tpo-tab-enter { animation: none; }
 }
 
 .auth-glow {

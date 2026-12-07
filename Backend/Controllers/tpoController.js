@@ -1,6 +1,7 @@
 import asyncHandler from 'express-async-handler';
 import mongoose from 'mongoose';
 import fetch from 'node-fetch';
+import { once } from 'node:events';
 import User from '../models/User.js';
 import Session from '../models/SessionModel.js';
 import TpoInsight from '../models/TpoInsight.js';
@@ -51,6 +52,18 @@ const studentReadinessPipeline = (since = recentCutoff()) => [
         },
     },
     {
+        $lookup: {
+            from: sessionCollection,
+            let: { studentId: '$_id' },
+            pipeline: [
+                { $match: { $expr: { $eq: ['$user', '$$studentId'] }, status: 'completed' } },
+                { $sort: { endTime: -1, createdAt: -1 } }, { $skip: 1 }, { $limit: 1 },
+                { $project: { _id: 0, score: '$overallScore' } },
+            ],
+            as: 'previousStats',
+        },
+    },
+    {
         $addFields: {
             activity: { $ifNull: [{ $arrayElemAt: ['$activityStats', 0] }, {}] },
             latest: { $ifNull: [{ $arrayElemAt: ['$completedStats', 0] }, {}] },
@@ -65,6 +78,7 @@ const studentReadinessPipeline = (since = recentCutoff()) => [
             latestSessionId: '$latest.latestSessionId',
             latestInterviewDate: '$latest.latestInterviewDate',
             bestScore: '$latest.bestScore',
+            previousScore: { $arrayElemAt: ['$previousStats.score', 0] },
             readiness: {
                 $switch: {
                     branches: [
@@ -81,7 +95,7 @@ const studentReadinessPipeline = (since = recentCutoff()) => [
         $project: {
             name: 1, email: 1, department: 1, year: 1, rollNumber: 1, cgpa: 1,
             profileCompleted: 1, registeredAt: '$createdAt', attempts: 1,
-            latestScore: 1, bestScore: 1, latestSessionId: 1,
+            latestScore: 1, bestScore: 1, previousScore: 1, latestSessionId: 1,
             latestInterviewDate: 1, lastInterviewDate: 1, activeInLast30Days: 1,
             readiness: 1,
         },
@@ -90,6 +104,27 @@ const studentReadinessPipeline = (since = recentCutoff()) => [
 
 const safeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const validId = (id) => mongoose.Types.ObjectId.isValid(id);
+const readinessValues = ['Placement Ready', 'Almost Ready', 'Needs Improvement', 'Not Evaluated'];
+const parseStudentFilters = (query) => {
+    const match = {};
+    if (query.department) {
+        if (!departments.includes(String(query.department))) throw Object.assign(new Error('Invalid department.'), { statusCode: 400 });
+        match.department = String(query.department);
+    }
+    if (query.year !== undefined && query.year !== '') {
+        if (!/^[1-4]$/.test(String(query.year))) throw Object.assign(new Error('Year must be between 1 and 4.'), { statusCode: 400 });
+        match.year = Number(query.year);
+    }
+    if (query.readiness) {
+        if (!readinessValues.includes(String(query.readiness))) throw Object.assign(new Error('Invalid readiness filter.'), { statusCode: 400 });
+        match.readiness = String(query.readiness);
+    }
+    if (query.search) {
+        const pattern = new RegExp(safeRegex(String(query.search).trim().slice(0, 100)), 'i');
+        match.$or = [{ name: pattern }, { email: pattern }, { rollNumber: pattern }];
+    }
+    return match;
+};
 const reportStringList = (value) => {
     const ignored = new Set(['none', 'insufficient data']);
     const values = Array.isArray(value) ? value : value == null ? [] : [value];
@@ -99,7 +134,10 @@ const reportStringList = (value) => {
 };
 
 const getOverview = asyncHandler(async (req, res) => {
-    const [studentRows, interviewRows, activeRows] = await Promise.all([
+    const now = Date.now();
+    const currentWeekStart = new Date(now - 7 * 24 * 60 * 60 * 1000);
+    const previousWeekStart = new Date(now - 14 * 24 * 60 * 60 * 1000);
+    const [studentRows, interviewRows, activeRows, weeklyRows] = await Promise.all([
         User.aggregate([...studentReadinessPipeline(), {
             $group: {
                 _id: null,
@@ -121,6 +159,14 @@ const getOverview = asyncHandler(async (req, res) => {
             { $group: { _id: '$user' } },
             { $count: 'activeStudents' },
         ]),
+        Session.aggregate([
+            { $match: { status: 'completed', $expr: { $gte: [{ $ifNull: ['$endTime', '$createdAt'] }, previousWeekStart] } } },
+            { $group: {
+                _id: null,
+                current: { $sum: { $cond: [{ $gte: [{ $ifNull: ['$endTime', '$createdAt'] }, currentWeekStart] }, 1, 0] } },
+                previous: { $sum: { $cond: [{ $lt: [{ $ifNull: ['$endTime', '$createdAt'] }, currentWeekStart] }, 1, 0] } },
+            } },
+        ]),
     ]);
     const students = studentRows[0] || {};
     const interviews = interviewRows[0] || {};
@@ -140,6 +186,8 @@ const getOverview = asyncHandler(async (req, res) => {
         averageScore: Math.round(students.averageLatestScore || 0),
         placementReadinessPercent: readinessPercent,
         collegeReadinessScore: Math.round(students.averageLatestScore || 0),
+        completedSessionsLast7Days: weeklyRows[0]?.current || 0,
+        completedSessionsPrevious7Days: weeklyRows[0]?.previous || 0,
     });
 });
 
@@ -275,16 +323,13 @@ const getSkillsInsights = asyncHandler(async (req, res) => {
 });
 
 const getStudents = asyncHandler(async (req, res) => {
-    const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
-    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 20, 1), 50);
-    const match = {};
-    if (req.query.department) match.department = req.query.department;
-    if (req.query.year && /^[1-4]$/.test(String(req.query.year))) match.year = Number(req.query.year);
-    if (req.query.readiness) match.readiness = req.query.readiness;
-    if (req.query.search) {
-        const pattern = new RegExp(safeRegex(String(req.query.search).trim().slice(0, 100)), 'i');
-        match.$or = [{ name: pattern }, { email: pattern }, { rollNumber: pattern }];
-    }
+    const pageValue = req.query.page === undefined ? 1 : Number(req.query.page);
+    const limitValue = req.query.limit === undefined ? 20 : Number(req.query.limit);
+    if (!Number.isInteger(pageValue) || pageValue < 1) { res.status(400); throw new Error('Page must be a positive integer.'); }
+    if (!Number.isInteger(limitValue) || limitValue < 1) { res.status(400); throw new Error('Limit must be a positive integer.'); }
+    const page = pageValue;
+    const limit = Math.min(limitValue, 50);
+    const match = parseStudentFilters(req.query);
     const allowedSort = {
         name: { name: 1 },
         score: { latestScore: -1, name: 1 },
@@ -292,6 +337,7 @@ const getStudents = asyncHandler(async (req, res) => {
         registered: { registeredAt: -1 },
         recent: { lastInterviewDate: -1, registeredAt: -1 },
     };
+    if (req.query.sort && !Object.hasOwn(allowedSort, req.query.sort)) { res.status(400); throw new Error('Invalid sort option.'); }
     const sort = allowedSort[req.query.sort] || allowedSort.registered;
     const rows = await User.aggregate([
         ...studentReadinessPipeline(),
@@ -299,7 +345,7 @@ const getStudents = asyncHandler(async (req, res) => {
         { $facet: {
             students: [
                 { $sort: sort }, { $skip: (page - 1) * limit }, { $limit: limit },
-                { $project: { _id: 1, name: 1, email: 1, department: 1, year: 1, rollNumber: 1, latestScore: 1, bestScore: 1, readiness: 1, attempts: 1, lastInterviewDate: 1, registeredAt: 1, profileCompleted: 1 } },
+                { $project: { _id: 1, name: 1, email: 1, department: 1, year: 1, rollNumber: 1, latestScore: 1, bestScore: 1, previousScore: 1, readiness: 1, attempts: 1, lastInterviewDate: 1, registeredAt: 1, profileCompleted: 1 } },
             ],
             total: [{ $count: 'count' }],
         } },
@@ -398,6 +444,151 @@ const getStudentDetail = asyncHandler(async (req, res) => {
     });
 });
 
+const getAttention = asyncHandler(async (_req, res) => {
+    const rows = await User.aggregate(studentReadinessPipeline());
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const students = rows.flatMap((student) => {
+        const reasons = [];
+        if (!student.profileCompleted) reasons.push('Profile incomplete');
+        const lastActivity = student.lastInterviewDate ? new Date(student.lastInterviewDate).getTime() : new Date(student.registeredAt).getTime();
+        if (Number.isFinite(lastActivity) && lastActivity <= cutoff) reasons.push('No interview in 7+ days');
+        if (student.latestScore != null && student.previousScore != null && student.latestScore < student.previousScore) reasons.push('Score dropped');
+        return reasons.length ? [{
+            _id: student._id, name: student.name || '', department: student.department || '', year: student.year || null,
+            readiness: student.readiness || 'Not Evaluated', latestScore: student.latestScore ?? null,
+            previousScore: student.previousScore ?? null, lastInterviewDate: student.lastInterviewDate || null, reasons,
+        }] : [];
+    }).sort((a, b) => (a.lastInterviewDate ? new Date(a.lastInterviewDate).getTime() : 0) - (b.lastInterviewDate ? new Date(b.lastInterviewDate).getTime() : 0));
+    res.json({ students });
+});
+
+const getLeaderboard = asyncHandler(async (_req, res) => {
+    const rows = await User.aggregate([
+        ...studentReadinessPipeline(),
+        { $match: { latestScore: { $ne: null } } },
+        { $facet: {
+            top: [{ $sort: { latestScore: -1, name: 1 } }, { $limit: 3 }],
+            support: [{ $sort: { latestScore: 1, name: 1 } }, { $limit: 3 }],
+        } },
+        { $project: { top: 1, support: 1 } },
+    ]);
+    const safe = (row) => ({ _id: row._id, name: row.name || '', department: row.department || '', latestScore: Number(row.latestScore) || 0, readiness: row.readiness || 'Not Evaluated' });
+    res.json({ top: (rows[0]?.top || []).map(safe), support: (rows[0]?.support || []).map(safe) });
+});
+
+const getCollegeTrend = asyncHandler(async (_req, res) => {
+    const now = new Date();
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+    start.setUTCDate(start.getUTCDate() - 11 * 7);
+    const rows = await Session.aggregate([
+        { $match: { status: 'completed', $expr: { $gte: [{ $ifNull: ['$endTime', '$createdAt'] }, start] } } },
+        { $group: {
+            _id: { $dateTrunc: { date: { $ifNull: ['$endTime', '$createdAt'] }, unit: 'week', startOfWeek: 'monday' } },
+            averageScore: { $avg: '$overallScore' }, attempts: { $sum: 1 },
+        } },
+        { $sort: { _id: 1 } },
+    ]);
+    const byWeek = new Map(rows.map((row) => [new Date(row._id).toISOString().slice(0, 10), row]));
+    const weeks = Array.from({ length: 12 }, (_, index) => {
+        const date = new Date(start);
+        date.setUTCDate(start.getUTCDate() + index * 7);
+        const key = date.toISOString().slice(0, 10);
+        const row = byWeek.get(key);
+        return { weekStart: key, averageScore: row ? Math.round(row.averageScore) : null, attempts: row?.attempts || 0 };
+    });
+    res.json({ weeks, hasData: rows.length > 0 });
+});
+
+const getWeakestTopics = asyncHandler(async (_req, res) => {
+    const rows = await Session.aggregate([
+        { $match: { status: 'completed', 'report.topicAnalysis.0': { $exists: true } } },
+        { $sort: { user: 1, endTime: -1, createdAt: -1 } },
+        { $group: { _id: '$user', topicAnalysis: { $first: '$report.topicAnalysis' } } },
+        { $unwind: '$topicAnalysis' },
+        { $match: { 'topicAnalysis.topic': { $type: 'string' }, 'topicAnalysis.level': { $type: 'string' } } },
+        { $addFields: {
+            topicKey: { $toLower: { $trim: { input: '$topicAnalysis.topic' } } },
+            levelKey: { $toLower: { $trim: { input: '$topicAnalysis.level' } } },
+        } },
+        { $match: { topicKey: { $ne: '' } } },
+        { $group: { _id: '$topicKey', topic: { $first: { $trim: { input: '$topicAnalysis.topic' } } }, count: { $sum: 1 }, weakCount: { $sum: { $cond: [{ $eq: ['$levelKey', 'weak'] }, 1, 0] } } } },
+        { $match: { weakCount: { $gt: 0 } } },
+        { $sort: { weakCount: -1, count: -1, topic: 1 } },
+    ]);
+    const totalWeak = rows.reduce((sum, row) => sum + (row.weakCount || 0), 0);
+    res.json({ topics: rows.map((row) => ({ topic: row.topic || '', count: row.weakCount || 0, share: totalWeak ? Math.round((row.weakCount / totalWeak) * 100) : 0 })), totalWeak });
+});
+
+const getBreakdown = asyncHandler(async (req, res) => {
+    const by = String(req.query.by || 'role');
+    if (!['role', 'round'].includes(by)) { res.status(400); throw new Error('by must be role or round.'); }
+    const field = by === 'role' ? { $ifNull: ['$jobRole', { $ifNull: ['$role', 'Not specified'] }] } : { $ifNull: ['$interviewRound', 'Not specified'] };
+    const items = await Session.aggregate([
+        { $match: { status: 'completed' } },
+        { $group: { _id: field, averageScore: { $avg: '$overallScore' }, attempts: { $sum: 1 } } },
+        { $sort: { averageScore: -1, _id: 1 } },
+        { $project: { _id: 0, label: { $ifNull: ['$_id', 'Not specified'] }, averageScore: { $round: ['$averageScore', 0] }, attempts: 1 } },
+    ]);
+    res.json({ by, items: items.map((row) => ({ label: row.label || 'Not specified', averageScore: Number(row.averageScore) || 0, attempts: Number(row.attempts) || 0 })) });
+});
+
+const relativeTime = (date) => {
+    const hours = Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 3600000));
+    if (hours < 1) return 'Just now';
+    if (hours < 24) return `${hours}h ago`;
+    const days = Math.floor(hours / 24);
+    return `${days}d ago`;
+};
+
+const getActivity = asyncHandler(async (req, res) => {
+    const rawLimit = req.query.limit === undefined ? 10 : Number(req.query.limit);
+    if (!Number.isInteger(rawLimit) || rawLimit < 1) { res.status(400); throw new Error('Limit must be a positive integer.'); }
+    const limit = Math.min(rawLimit, 50);
+    const rows = await Session.aggregate([
+        { $match: { status: 'completed' } },
+        { $sort: { endTime: -1, createdAt: -1 } }, { $limit: limit },
+        { $lookup: { from: userCollection, localField: 'user', foreignField: '_id', as: 'student' } },
+        { $unwind: { path: '$student', preserveNullAndEmptyArrays: true } },
+        { $project: { _id: 1, studentId: '$student._id', studentName: { $ifNull: ['$student.name', 'Student'] }, jobRole: { $ifNull: ['$jobRole', { $ifNull: ['$role', 'interview'] }] }, overallScore: 1, date: { $ifNull: ['$endTime', '$createdAt'] } } },
+    ]);
+    res.json({ activity: rows.map((row) => ({ ...row, jobRole: row.jobRole || 'interview', overallScore: Number(row.overallScore) || 0, relativeTime: relativeTime(row.date) })) });
+});
+
+const csvCell = (value) => {
+    let text = value == null ? '' : value instanceof Date ? value.toISOString() : String(value);
+    if (/^\s*[=+\-@]/.test(text)) text = `'${text}`;
+    return `"${text.replace(/"/g, '""')}"`;
+};
+
+const exportStudents = asyncHandler(async (req, res) => {
+    const match = parseStudentFilters(req.query);
+    const today = new Date().toISOString().slice(0, 10);
+    res.status(200);
+    res.set({
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="tpo-students-${today}.csv"`,
+        'Cache-Control': 'no-store',
+    });
+    res.write('\uFEFF');
+    res.write('Name,Email,Roll number,Department,Year,Latest score,Best score,Attempts,Readiness,Last interview date\r\n');
+    const cursor = User.aggregate([
+        ...studentReadinessPipeline(), { $match: match }, { $sort: { registeredAt: -1 } },
+        { $project: { name: 1, email: 1, rollNumber: 1, department: 1, year: 1, latestScore: 1, bestScore: 1, attempts: 1, readiness: 1, lastInterviewDate: 1 } },
+    ]).cursor({ batchSize: 500 });
+    try {
+        for await (const student of cursor) {
+            const values = [student.name, student.email, student.rollNumber, student.department, student.year, student.latestScore, student.bestScore, student.attempts, student.readiness, student.lastInterviewDate];
+            if (!res.write(`${values.map(csvCell).join(',')}\r\n`)) await once(res, 'drain');
+        }
+        res.end();
+    } catch (error) {
+        cursor.close();
+        if (!res.headersSent) throw error;
+        res.destroy(error);
+    }
+});
+
 const deleteStudent = asyncHandler(async (req, res) => {
     if (!validId(req.params.id)) {
         res.status(400);
@@ -438,5 +629,6 @@ const deleteTpoSession = asyncHandler(async (req, res) => {
 export {
     getOverview, getReadiness, getDepartments, getSkills, getSkillsInsights,
     getStudents, getStudentDetail, deleteStudent, deleteTpoSession,
+    getAttention, getLeaderboard, getCollegeTrend, getWeakestTopics, getBreakdown, getActivity, exportStudents,
     getSessions, getSessionById,
 };

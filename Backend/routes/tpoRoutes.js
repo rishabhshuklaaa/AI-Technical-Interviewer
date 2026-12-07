@@ -12,6 +12,13 @@ import {
     deleteTpoSession,
     getSessions,
     getSessionById,
+    getAttention,
+    getLeaderboard,
+    getCollegeTrend,
+    getWeakestTopics,
+    getBreakdown,
+    getActivity,
+    exportStudents,
 } from '../Controllers/tpoController.js';
 
 const router = express.Router();
@@ -22,6 +29,13 @@ router.get('/readiness', getReadiness);
 router.get('/departments', getDepartments);
 router.get('/skills', getSkills);
 router.get('/skills/insights', getSkillsInsights);
+router.get('/attention', getAttention);
+router.get('/leaderboard', getLeaderboard);
+router.get('/trend', getCollegeTrend);
+router.get('/topics', getWeakestTopics);
+router.get('/breakdown', getBreakdown);
+router.get('/activity', getActivity);
+router.get('/students/export', exportStudents);
 router.get('/students', getStudents);
 router.get('/students/:id', getStudentDetail);
 router.delete('/students/:id', deleteStudent);
