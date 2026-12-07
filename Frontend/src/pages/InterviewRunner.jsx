@@ -533,7 +533,7 @@ const InterviewRunner = () => {
 
             {activeMode === 'code' && canUseCode && <div className="overflow-hidden rounded-2xl border border-white/10">
               <div className="flex items-center justify-between border-b border-white/10 bg-[#080b12] px-4 py-3"><span className="text-[10px] uppercase tracking-widest text-white/35">Code editor</span><select aria-label="Programming language" value={language} onChange={(event) => setLanguage(event.target.value)} className="rounded-lg border border-white/10 bg-[#101622] px-3 py-2 text-xs text-teal-100 outline-none">{LANGUAGES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
-              <MonacoEditor height="260px" language={language} theme="vs-dark" value={currentDraft.code} onChange={(value) => updateDraft('code', value || '')} options={{ minimap: { enabled: false }, fontSize: 13, lineNumbersMinChars: 3, scrollBeyondLastLine: false, padding: { top: 14 }, automaticLayout: true }} />
+              <MonacoEditor height="260px" language={language} theme="vs" value={currentDraft.code} onChange={(value) => updateDraft('code', value || '')} options={{ minimap: { enabled: false }, fontSize: 13, lineNumbersMinChars: 3, scrollBeyondLastLine: false, padding: { top: 14 }, automaticLayout: true }} />
             </div>}
           </div>
 

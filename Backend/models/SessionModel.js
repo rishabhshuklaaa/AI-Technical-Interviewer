@@ -92,6 +92,7 @@ const sessionSchema= new mongoose.Schema({
     errorMessage:{type:String,default:""},
     deletedByStudent:{type:Boolean,default:false,index:true},
     deletedByStudentAt:{type:Date,default:null},
+    isDemo:{type:Boolean,default:false,index:true},
     reportStatus:{type:String,enum:["pending","generating","ready","failed"],default:"pending"},
     report:{
         overallReason:{type:String,default:""},

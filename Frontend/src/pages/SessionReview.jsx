@@ -6,10 +6,12 @@ import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, RadialLinearS
 import { getSessionById, regenerateReport } from '../features/sessions/sessionSlice';
 import { readinessThresholds } from '../config/readiness';
 import { toList } from '../utils/toList';
+import { applyChartTheme, chartTheme, chartRadarOptions } from '../utils/chartTheme';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, RadialLinearScale, PointElement, LineElement, Filler, Tooltip, Legend);
+applyChartTheme(ChartJS);
 
-const scoreColor = (score) => score >= readinessThresholds.placementReady ? '#34d399' : score >= readinessThresholds.almostReady ? '#fbbf24' : '#fb7185';
+const scoreColor = (score) => score >= readinessThresholds.placementReady ? chartTheme.colors.placementReady : score >= readinessThresholds.almostReady ? chartTheme.colors.almostReady : chartTheme.colors.needsImprovement;
 const dateLabel = (value) => value ? new Date(value).toLocaleString() : '—';
 const durationLabel = (start, end) => {
   if (!start || !end) return '—';
@@ -88,9 +90,9 @@ const SessionReview = () => {
     labels: ['Technical', 'Problem solving', 'Communication', 'Confidence'],
     datasets: [{
       data: [metrics.technical, metrics.problemSolving, metrics.communication, metrics.confidence],
-      backgroundColor: 'rgba(45, 212, 191, .15)',
-      borderColor: '#5eead4',
-      pointBackgroundColor: '#a5f3fc',
+      backgroundColor: 'rgba(13, 148, 136, .18)',
+      borderColor: chartTheme.colors.teal,
+      pointBackgroundColor: chartTheme.colors.teal,
       pointBorderColor: '#0f172a',
       borderWidth: 2,
     }],
@@ -153,7 +155,7 @@ const SessionReview = () => {
 
             <article className="report-card rounded-3xl p-5 sm:p-7">
               <div className="flex items-center justify-between gap-3 mb-3"><h3 className="text-sm font-bold">Question scores</h3><span className="text-[10px] text-white/35">Skipped questions appear in grey</span></div>
-              {questions.length ? <div className="h-56"><Bar data={barData} options={{ maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (context) => questions[context.dataIndex]?.status === 'skipped' ? 'Not answered' : `${context.raw}%` } } }, scales: { y: { beginAtZero: true, max: 100, grid: { color: 'rgba(255,255,255,.06)' }, ticks: { color: 'rgba(255,255,255,.4)' } }, x: { grid: { display: false }, ticks: { color: 'rgba(255,255,255,.45)' } } } }} /></div> : <p className="py-16 text-center text-sm text-white/35">No questions in this session.</p>}
+              {questions.length ? <div className="h-56"><Bar data={barData} options={{ maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (context) => questions[context.dataIndex]?.status === 'skipped' ? 'Not answered' : `${context.raw}%` } } }, scales: { y: { beginAtZero: true, max: 100, grid: { color: chartTheme.grid }, ticks: { color: chartTheme.text } }, x: { grid: { display: false }, ticks: { color: chartTheme.text } } } }} /></div> : <p className="py-16 text-center text-sm text-white/35">No questions in this session.</p>}
               <div className="mt-3 flex flex-wrap gap-2">{questions.map((question, index) => <span key={question._id || index} className={`rounded-full px-2.5 py-1 text-[9px] ${question.status === 'skipped' || question.status === 'failed' ? 'bg-slate-600/30 text-slate-300' : question.status !== 'evaluated' ? 'bg-indigo-300/10 text-indigo-200' : 'bg-white/[0.06] text-white/60'}`}>Q{index + 1}: {question.status === 'skipped' ? 'Not answered' : question.status === 'failed' ? 'Voice failed' : question.status === 'evaluated' ? `${Math.round((question.technicalScore + question.problemSolving + question.communication + question.confidenceScore) / 4)}%` : 'Pending'}</span>)}</div>
             </article>
           </div>
@@ -161,7 +163,7 @@ const SessionReview = () => {
           <div className="grid grid-cols-1 lg:grid-cols-[1fr_1fr] gap-5 mt-5">
             <article className="report-card rounded-3xl p-5 sm:p-7">
               <h3 className="text-sm font-bold mb-4">Skill profile</h3>
-              <div className="mx-auto h-64 max-w-md"><Radar data={radarData} options={{ maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { r: { min: 0, max: 100, ticks: { display: false, stepSize: 25 }, grid: { color: 'rgba(255,255,255,.08)' }, angleLines: { color: 'rgba(255,255,255,.08)' }, pointLabels: { color: 'rgba(255,255,255,.65)', font: { size: 11 } } } } }} /></div>
+              <div className="mx-auto h-64 max-w-md"><Radar data={radarData} options={{ maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { r: { min: 0, max: 100, ...chartRadarOptions, ticks: { ...chartRadarOptions.ticks, display: false, stepSize: 25 }, pointLabels: { ...chartRadarOptions.pointLabels, font: { size: 12 } } } } }} /></div>
             </article>
             <article className="report-card rounded-3xl p-5 sm:p-7">
               <h3 className="text-sm font-bold">Topic analysis</h3>

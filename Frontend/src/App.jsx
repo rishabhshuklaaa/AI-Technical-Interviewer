@@ -1,4 +1,4 @@
-import React , { useEffect } from 'react'
+import { useEffect } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import useSocket from './hooks/useSocket';
 import { ToastContainer } from 'react-toastify';
@@ -35,7 +35,7 @@ const App = () => {
           fetch(backendUrl, { mode: 'no-cors' }),
           fetch(aiServiceUrl, { mode: 'no-cors' })
         ]);
-      } catch (err) {
+      } catch {
         console.log("Ping sent, services spinning up...");
       }
     };
@@ -67,7 +67,7 @@ const App = () => {
         </Routes>
 
       </main>
-      <ToastContainer position='top-right' autoClose={3000}/>
+      <ToastContainer position='top-right' autoClose={3000} theme='light'/>
 
     </div>
   )

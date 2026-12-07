@@ -32,6 +32,7 @@ const userSchema=mongoose.Schema({
     year:{type:Number,enum:academicYears,min:1,max:4},
     cgpa:{type:Number,min:0,max:10},
     profileCompleted:{type:Boolean,default:false},
+    isDemo:{type:Boolean,default:false,index:true},
 },{
     timestamps:true
 })
