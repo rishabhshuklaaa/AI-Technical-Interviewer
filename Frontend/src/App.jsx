@@ -43,9 +43,9 @@ const App = () => {
     wakeUp();
   }, []);
   return (
-    <div className='min-h-screen bg-[#050509] w-full overflow-x-hidden'>
+    <div className='app-shell min-h-screen bg-[#050509] w-full overflow-x-hidden'>
       {showHeader && <Header />}
-      <main className='w-full'>
+      <main className='app-main w-full'>
         <Routes>
           <Route path='/login' element={<Login />} />
           <Route path='/register' element={<Login />} />
