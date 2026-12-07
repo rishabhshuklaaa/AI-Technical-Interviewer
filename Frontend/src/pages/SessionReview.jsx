@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { Link, useParams } from 'react-router-dom';
 import { Bar, Radar } from 'react-chartjs-2';
 import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, RadialLinearScale, PointElement, LineElement, Filler, Tooltip, Legend } from 'chart.js';
 import { getSessionById, regenerateReport } from '../features/sessions/sessionSlice';
 import { readinessThresholds } from '../config/readiness';
+import { toList } from '../utils/toList';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, RadialLinearScale, PointElement, LineElement, Filler, Tooltip, Legend);
 
@@ -31,15 +32,18 @@ const SessionReview = () => {
   const [error, setError] = useState('');
   const isCurrentSession = String(activeSession?._id || '') === sessionId;
 
-  const refresh = async () => {
+  const refresh = useCallback(async () => {
     setLoading(true);
     const result = await dispatch(getSessionById(sessionId));
     if (getSessionById.rejected.match(result)) setError(result.payload || 'Could not load this report.');
     else setError('');
     setLoading(false);
-  };
+  }, [dispatch, sessionId]);
 
-  useEffect(() => { refresh(); }, [dispatch, sessionId]);
+  useEffect(() => {
+    const timer = setTimeout(refresh, 0);
+    return () => clearTimeout(timer);
+  }, [refresh]);
 
   useEffect(() => {
     if (!isCurrentSession) return undefined;
@@ -50,8 +54,13 @@ const SessionReview = () => {
   }, [activeSession, dispatch, isCurrentSession, sessionId]);
 
   const session = isCurrentSession ? activeSession : null;
-  const questions = session?.questions || [];
+  const questions = useMemo(() => session?.questions || [], [session?.questions]);
   const report = session?.report;
+  const topicAnalysis = Array.isArray(report?.topicAnalysis)
+    ? report.topicAnalysis.filter((item) => item && typeof item === 'object')
+    : toList(report?.topicAnalysis).map((note) => ({ topic: 'General', level: 'average', note }));
+  const focusAreas = toList(report?.focusAreas);
+  const studySuggestions = toList(report?.studySuggestions);
   const reportStatus = session?.reportStatus || 'pending';
   const metrics = useMemo(() => ({
     technical: session?.metrics?.avgTechnical ?? average(questions, 'technicalScore'),
@@ -153,7 +162,7 @@ const SessionReview = () => {
             </article>
             <article className="report-card rounded-3xl p-5 sm:p-7">
               <h3 className="text-sm font-bold">Topic analysis</h3>
-              {reportReady && report.topicAnalysis?.length ? <div className="mt-4 space-y-3">{report.topicAnalysis.map((item, index) => <div key={`${item.topic}-${index}`} className="rounded-2xl bg-white/[0.035] p-4"><div className="flex items-center justify-between gap-3"><p className="text-sm font-semibold">{item.topic}</p><span className={`rounded-full px-2.5 py-1 text-[9px] uppercase tracking-wide ${levelClass(item.level)}`}>{item.level}</span></div><p className="mt-2 text-xs leading-5 text-white/50">{item.note}</p></div>)}</div> : <p className="mt-5 text-sm text-white/40">{reportReady ? 'No topic notes were generated.' : 'Topic notes appear when the report is ready.'}</p>}
+              {reportReady && topicAnalysis.length ? <div className="mt-4 space-y-3">{topicAnalysis.map((item, index) => <div key={`${item.topic}-${index}`} className="rounded-2xl bg-white/[0.035] p-4"><div className="flex items-center justify-between gap-3"><p className="text-sm font-semibold">{item.topic}</p><span className={`rounded-full px-2.5 py-1 text-[9px] uppercase tracking-wide ${levelClass(item.level)}`}>{item.level}</span></div><p className="mt-2 text-xs leading-5 text-white/50">{item.note}</p></div>)}</div> : <p className="mt-5 text-sm text-white/40">{reportReady ? 'No topic notes were generated.' : 'Topic notes appear when the report is ready.'}</p>}
             </article>
           </div>
 
@@ -192,8 +201,8 @@ const SessionReview = () => {
           {reportReady ? <div className="report-card rounded-3xl p-6 sm:p-8">
             <p className="whitespace-pre-line text-sm leading-7 text-white/75">{report.verdict || report.overallReason}</p>
             <div className="mt-7 grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div><p className="text-[10px] uppercase tracking-[0.2em] text-teal-100/55">Top focus areas</p><ol className="mt-3 space-y-2">{(report.focusAreas || []).slice(0, 3).map((item, index) => <li key={item} className="flex gap-3 text-sm text-white/70"><span className="text-teal-200">0{index + 1}</span>{item}</li>)}</ol></div>
-              <div><p className="text-[10px] uppercase tracking-[0.2em] text-indigo-100/55">Study suggestions</p><ul className="mt-3 space-y-2">{(report.studySuggestions || []).map((item) => <li key={item} className="flex gap-2 text-sm text-white/65"><span className="text-indigo-200">•</span>{item}</li>)}</ul></div>
+              <div><p className="text-[10px] uppercase tracking-[0.2em] text-teal-100/55">Top focus areas</p><ol className="mt-3 space-y-2">{focusAreas.slice(0, 3).map((item, index) => <li key={`${index}-${item}`} className="flex gap-3 text-sm text-white/70"><span className="text-teal-200">0{index + 1}</span>{item}</li>)}</ol></div>
+              <div><p className="text-[10px] uppercase tracking-[0.2em] text-indigo-100/55">Study suggestions</p><ul className="mt-3 space-y-2">{studySuggestions.map((item, index) => <li key={`${index}-${item}`} className="flex gap-2 text-sm text-white/65"><span className="text-indigo-200">•</span>{item}</li>)}</ul></div>
             </div>
           </div> : <div className="report-card rounded-3xl p-7 text-sm text-white/50">{reportStatus === 'failed' ? 'A final verdict is unavailable until the report is regenerated.' : 'The final verdict will appear here when report generation completes.'}</div>}
         </section>

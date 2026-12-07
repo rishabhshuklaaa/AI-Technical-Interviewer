@@ -74,6 +74,17 @@ body::-webkit-scrollbar,
   background: radial-gradient(ellipse at 80% 20%, rgba(45, 212, 191, 0.055), transparent 38%), #050509;
 }
 
+@keyframes tpo-dashboard-enter {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.tpo-dashboard-enter { animation: tpo-dashboard-enter .42s ease-out both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tpo-dashboard-enter { animation: none; }
+}
+
 .auth-glow {
   position: absolute;
   width: 25rem;

@@ -90,6 +90,13 @@ const studentReadinessPipeline = (since = recentCutoff()) => [
 
 const safeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const validId = (id) => mongoose.Types.ObjectId.isValid(id);
+const reportStringList = (value) => {
+    const ignored = new Set(['none', 'insufficient data']);
+    const values = Array.isArray(value) ? value : value == null ? [] : [value];
+    return values.flatMap((item) => typeof item === 'string'
+        ? item.split(/[\n;•]+/).map((part) => part.replace(/^\s*[-*]\s*/, '').trim()).filter((part) => part && !ignored.has(part.toLowerCase()))
+        : []);
+};
 
 const getOverview = asyncHandler(async (req, res) => {
     const [studentRows, interviewRows, activeRows] = await Promise.all([
@@ -299,7 +306,12 @@ const getStudents = asyncHandler(async (req, res) => {
     ]);
     const result = rows[0] || { students: [], total: [] };
     const total = result.total[0]?.count || 0;
-    res.json({ students: result.students, page, limit, total, totalPages: Math.ceil(total / limit) || 1 });
+    const now = Date.now();
+    const students = result.students.map((student) => ({
+        ...student,
+        isNew: now - new Date(student.registeredAt).getTime() < 24 * 60 * 60 * 1000,
+    }));
+    res.json({ students, page, limit, total, totalPages: Math.ceil(total / limit) || 1 });
 });
 
 const getStudentDetail = asyncHandler(async (req, res) => {
@@ -375,11 +387,11 @@ const getStudentDetail = asyncHandler(async (req, res) => {
         attempts: result.history?.length || 0,
         lastInterviewDate: result.history?.[0]?.createdAt || null,
         skillAverages: skillPayload(result.latestSkills?.[0])?.skills || null,
-        strengths: latest?.report?.strengths || [],
-        weaknesses: latest?.report?.weaknesses || [],
+        strengths: reportStringList(latest?.report?.strengths),
+        weaknesses: reportStringList(latest?.report?.weaknesses),
         topicFrequency: result.topicFrequency || [],
-        focusAreas: latest?.report?.focusAreas || [],
-        studySuggestions: latest?.report?.studySuggestions || [],
+        focusAreas: reportStringList(latest?.report?.focusAreas),
+        studySuggestions: reportStringList(latest?.report?.studySuggestions),
         scoreTrend: result.trend || [],
         improvementDelta: latest && previous ? Math.round(latest.overallScore - previous.overallScore) : null,
         history: result.history || [],

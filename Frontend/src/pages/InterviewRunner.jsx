@@ -26,6 +26,18 @@ const DESIGNATION_STYLE = {
   product: { primary: '#a78bfa', secondary: '#2dd4bf', rate: 0.97, pitch: 1.02, label: 'Product Manager' },
 };
 const createEmptyDraft = () => ({ text: '', code: '', audioBlob: null, mode: 'voice' });
+const micStatusKey = (sessionId) => `mic_permission_${sessionId}`;
+const strikeCountKey = (sessionId) => `tab_strikes_${sessionId}`;
+const readStoredNumber = (key) => {
+  try {
+    const value = Number(sessionStorage.getItem(key));
+    return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  } catch { return 0; }
+};
+const readMicStatus = (sessionId) => {
+  try { return sessionStorage.getItem(micStatusKey(sessionId)) || 'unchecked'; }
+  catch { return 'unchecked'; }
+};
 
 const getDesignationStyle = (designation = '') => {
   const value = designation.toLowerCase();
@@ -63,9 +75,14 @@ const InterviewRunner = () => {
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [speaking, setSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [warningCount, setWarningCount] = useState(0);
+  const [warningCount, setWarningCount] = useState(() => readStoredNumber(strikeCountKey(sessionId)));
   const [warningModal, setWarningModal] = useState(null);
   const [exitModal, setExitModal] = useState(false);
+  const [actionModal, setActionModal] = useState(null);
+  const [micStatus, setMicStatus] = useState(() => readMicStatus(sessionId));
+  const [micSetupComplete, setMicSetupComplete] = useState(() => readMicStatus(sessionId) !== 'unchecked');
+  const [checkingMic, setCheckingMic] = useState(false);
+  const [micCheckMessage, setMicCheckMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [ending, setEnding] = useState(false);
   const [answerMessage, setAnswerMessage] = useState('');
@@ -79,10 +96,13 @@ const InterviewRunner = () => {
   const maxTimerRef = useRef(null);
   const autoAdvanceTimerRef = useRef(null);
   const finalWarningTimerRef = useRef(null);
-  const warningRef = useRef(0);
+  const warningRef = useRef(warningCount);
   const pendingWarningRef = useRef(0);
   const leavingTabRef = useRef(false);
   const lastStrikeAtRef = useRef(0);
+  const warningModalRef = useRef(null);
+  const suspendTabDetectionRef = useRef(0);
+  const ignoreTabEventsUntilRef = useRef(0);
   const initializedSessionRef = useRef(null);
   const endingRef = useRef(false);
   const submittingRef = useRef(false);
@@ -108,6 +128,8 @@ const InterviewRunner = () => {
   const canUseCode = currentQuestion?.questionType === 'coding' || activeSession?.interviewRound === 'System Design Round';
   const isLastQuestion = questionIndex === questions.length - 1;
   const failedQuestionIndex = questions.findIndex((question) => question.status === 'failed');
+  const answeredCount = questions.filter((question) => question.isSubmitted || ['answered', 'skipped', 'evaluation-pending', 'evaluated'].includes(question.status)).length;
+  const remainingCount = Math.max(0, questions.length - answeredCount);
 
   useEffect(() => {
     dispatch(getSessionById(sessionId));
@@ -189,6 +211,31 @@ const InterviewRunner = () => {
     clearTimeout(finalWarningTimerRef.current);
   }, [cancelSpeech]);
 
+  const openActionModal = (kind) => {
+    setActionModal(kind);
+  };
+  const closeActionModal = () => {
+    setActionModal(null);
+  };
+  const openExitModal = () => {
+    stopRecording();
+    cancelSpeech();
+    setExitModal(true);
+  };
+  const closeExitModal = () => {
+    setExitModal(false);
+  };
+  const openWarningModal = (warning) => {
+    suspendTabDetectionRef.current += 1;
+    warningModalRef.current = warning;
+    setWarningModal(warning);
+  };
+  const closeWarningModal = () => {
+    suspendTabDetectionRef.current = Math.max(0, suspendTabDetectionRef.current - 1);
+    warningModalRef.current = null;
+    setWarningModal(null);
+  };
+
   const finishSession = useCallback(async () => {
     if (endingRef.current) return;
     endingRef.current = true;
@@ -218,53 +265,77 @@ const InterviewRunner = () => {
   }, [warningModal, finishSession]);
 
   useEffect(() => {
-    const onLeave = () => {
-      if (endingRef.current || leavingTabRef.current) return;
-      const now = Date.now();
-      if (now - lastStrikeAtRef.current < 1000) return;
-      lastStrikeAtRef.current = now;
-      leavingTabRef.current = true;
-      warningRef.current += 1;
-      pendingWarningRef.current = warningRef.current;
-      setWarningCount(warningRef.current);
-      stopRecording();
-      cancelSpeech();
-    };
-    const onReturn = () => {
-      if (document.hidden || !leavingTabRef.current || endingRef.current) return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        if (endingRef.current || leavingTabRef.current || warningModalRef.current || suspendTabDetectionRef.current > 0 || Date.now() < ignoreTabEventsUntilRef.current) return;
+        const now = Date.now();
+        if (now - lastStrikeAtRef.current < 1000) return;
+        lastStrikeAtRef.current = now;
+        leavingTabRef.current = true;
+        warningRef.current += 1;
+        pendingWarningRef.current = warningRef.current;
+        setWarningCount(warningRef.current);
+        try { sessionStorage.setItem(strikeCountKey(sessionId), String(warningRef.current)); } catch { /* sessionStorage may be unavailable */ }
+        stopRecording();
+        cancelSpeech();
+        return;
+      }
+      if (!leavingTabRef.current || endingRef.current || warningModalRef.current) return;
       leavingTabRef.current = false;
       const count = pendingWarningRef.current || warningRef.current;
-      setWarningModal({ count, final: count >= 3 });
+      openWarningModal({ count, final: count >= 3 });
     };
-    const onVisibilityChange = () => document.hidden ? onLeave() : onReturn();
-    window.addEventListener('blur', onLeave);
-    window.addEventListener('focus', onReturn);
     document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => {
-      window.removeEventListener('blur', onLeave);
-      window.removeEventListener('focus', onReturn);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-    };
-  }, [stopRecording, cancelSpeech]);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [stopRecording, cancelSpeech, sessionId]);
 
-  useEffect(() => {
-    const warnBeforeUnload = (event) => {
-      if (endingRef.current || activeSession?.status === 'completed') return;
-      event.preventDefault();
-      event.returnValue = '';
-    };
-    window.addEventListener('beforeunload', warnBeforeUnload);
-    return () => window.removeEventListener('beforeunload', warnBeforeUnload);
-  }, [activeSession?.status]);
+  const checkMicrophone = async () => {
+    setCheckingMic(true);
+    setMicCheckMessage('Checking microphone permission…');
+    suspendTabDetectionRef.current += 1;
+    try {
+      const permission = await navigator.permissions?.query?.({ name: 'microphone' }).catch(() => null);
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+        setMicStatus('unavailable');
+        setMicCheckMessage('Voice recording is unavailable in this browser. You can continue with Text or Code answers.');
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((track) => track.stop());
+      setMicStatus('granted');
+      setMicCheckMessage(permission?.state === 'granted' ? 'Microphone is ready.' : 'Microphone permission is ready.');
+      try { sessionStorage.setItem(micStatusKey(sessionId), 'granted'); } catch { /* sessionStorage may be unavailable */ }
+    } catch {
+      setMicStatus('denied');
+      setMicCheckMessage('Microphone permission was denied or unavailable. Allow microphone access in your browser settings, then retry. You can continue with Text or Code.');
+      try { sessionStorage.setItem(micStatusKey(sessionId), 'denied'); } catch { /* sessionStorage may be unavailable */ }
+    } finally {
+      setCheckingMic(false);
+      ignoreTabEventsUntilRef.current = Math.max(ignoreTabEventsUntilRef.current, Date.now() + 1500);
+      setTimeout(() => { suspendTabDetectionRef.current = Math.max(0, suspendTabDetectionRef.current - 1); }, 1500);
+    }
+  };
+
+  const continueWithoutMicrophone = () => {
+    setMicStatus('unavailable');
+    setMicSetupComplete(true);
+    setMicCheckMessage('Voice recording was skipped. Use Text or Code answers during this interview.');
+    try { sessionStorage.setItem(micStatusKey(sessionId), 'unavailable'); } catch { /* sessionStorage may be unavailable */ }
+  };
 
   const startRecording = async () => {
     setErrorMessage('');
     if (speaking) return;
     cancelSpeech();
+    if (micStatus !== 'granted') {
+      setErrorMessage('Microphone access is not ready. Use Text or Code, or retry the microphone check.');
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       setErrorMessage('Voice recording is not supported in this browser. Try text or code, or use a supported browser.');
       return;
     }
+    suspendTabDetectionRef.current += 1;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
@@ -297,6 +368,11 @@ const InterviewRunner = () => {
       streamRef.current?.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
       setErrorMessage('Microphone access was denied or unavailable. Check browser permissions, then retry.');
+      setMicStatus('denied');
+      try { sessionStorage.setItem(micStatusKey(sessionId), 'denied'); } catch { /* sessionStorage may be unavailable */ }
+    } finally {
+      ignoreTabEventsUntilRef.current = Math.max(ignoreTabEventsUntilRef.current, Date.now() + 1500);
+      setTimeout(() => { suspendTabDetectionRef.current = Math.max(0, suspendTabDetectionRef.current - 1); }, 1500);
     }
   };
 
@@ -313,13 +389,12 @@ const InterviewRunner = () => {
 
   const submitCurrentAnswer = async (skip = false) => {
     if (submittingRef.current || endingRef.current || !currentQuestion || warningModal || exitModal) return;
-    if (skip && !window.confirm('Skip this question? It will be marked not attempted and will not count against your score.')) return;
     const submittedIndex = questionIndex;
     const hasText = Boolean((currentDraft?.text ?? '').trim());
     const hasCode = Boolean((currentDraft?.code ?? '').trim());
     if (!skip && !hasText && !hasCode && !currentAudio) {
-      if (!window.confirm('There is no answer yet. Skip this question?')) return;
-      skip = true;
+      openActionModal('empty');
+      return;
     }
     if (recording) stopRecording();
     cancelSpeech();
@@ -361,8 +436,13 @@ const InterviewRunner = () => {
     clearTimeout(autoAdvanceTimerRef.current);
     stopRecording();
     cancelSpeech();
-    setExitModal(false);
+    closeExitModal();
     navigate('/student');
+  };
+
+  const confirmSkip = () => {
+    closeActionModal();
+    submitCurrentAnswer(true);
   };
 
   const retryGeneration = async () => {
@@ -381,6 +461,7 @@ const InterviewRunner = () => {
   if (!sessionMatches) return <div className="min-h-screen bg-[#050509] flex items-center justify-center text-white/60">{isLoading ? 'Loading interview…' : 'Loading interview…'}</div>;
   if (activeSession.status === 'failed') return <div className="min-h-screen bg-[#050509] flex flex-col items-center justify-center gap-4 p-6 text-center text-white"><p className="text-rose-200">AI is busy, please retry.</p><p className="max-w-sm text-sm text-white/45">Your session selections are saved. Retry question generation when you are ready.</p>{errorMessage && <p role="alert" className="text-sm text-rose-200">{errorMessage}</p>}<div className="flex gap-3"><button onClick={() => navigate('/student')} className="rounded-full border border-white/15 px-6 py-3 text-white/65">Back to interviews</button><button onClick={retryGeneration} disabled={retryingGeneration} className="rounded-full bg-teal-300 px-6 py-3 font-bold text-[#050509] disabled:opacity-50">{retryingGeneration ? 'Retrying…' : 'Retry'}</button></div></div>;
   if (!currentQuestion) return <div className="min-h-screen bg-[#050509] flex items-center justify-center text-white/60">Preparing your questions…</div>;
+  if (!micSetupComplete) return <main className="flex min-h-screen items-center justify-center bg-[#050509] px-5 text-white"><section className="w-full max-w-lg rounded-3xl border border-white/10 bg-[#0b0f18] p-7 text-center shadow-2xl sm:p-9"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-teal-300/10 text-teal-100"><MicIcon /></div><p className="mt-5 text-[10px] font-bold uppercase tracking-[.22em] text-teal-200/65">Before question one</p><h1 className="mt-2 text-2xl font-bold">Check your microphone</h1><p className="mt-3 text-sm leading-6 text-white/50">We’ll check microphone access now so your interview isn’t interrupted by a permission prompt. You can still continue with typed or code answers if voice is unavailable.</p>{micCheckMessage && <p role="status" className={`mt-4 rounded-2xl border p-3 text-xs leading-5 ${micStatus === 'granted' ? 'border-teal-200/15 bg-teal-200/[0.05] text-teal-100/75' : micStatus === 'denied' ? 'border-rose-200/15 bg-rose-200/[0.05] text-rose-100/75' : 'border-white/10 bg-white/[.03] text-white/55'}`}>{micCheckMessage}</p>}<div className="mt-6 flex flex-col justify-center gap-3 sm:flex-row">{micStatus !== 'granted' && <button onClick={checkMicrophone} disabled={checkingMic} className="rounded-full bg-gradient-to-r from-teal-300 to-indigo-400 px-5 py-3 text-xs font-bold text-[#050509] disabled:opacity-50">{checkingMic ? 'Checking…' : micStatus === 'unchecked' ? 'Check microphone' : 'Retry microphone check'}</button>}{micStatus === 'granted' ? <button onClick={() => setMicSetupComplete(true)} className="rounded-full bg-gradient-to-r from-teal-300 to-indigo-400 px-5 py-3 text-xs font-bold text-[#050509]">Start interview</button> : <button onClick={continueWithoutMicrophone} disabled={checkingMic} className="rounded-full border border-white/10 px-5 py-3 text-xs font-semibold text-white/65 hover:text-white disabled:opacity-50">Continue with Text or Code</button>}</div></section></main>;
 
   const progress = ((questionIndex + 1) / questions.length) * 100;
   const formatTime = (seconds) => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
@@ -394,7 +475,7 @@ const InterviewRunner = () => {
           <div className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden"><div className="h-full rounded-full bg-gradient-to-r from-teal-400 to-indigo-400 transition-all duration-500" style={{ width: `${progress}%` }} /></div>
           <div className="flex shrink-0 items-center gap-3">
             <span className={`hidden rounded-full border px-3 py-2 text-[10px] font-semibold sm:inline-flex ${warningCount ? 'border-amber-200/20 bg-amber-200/[0.06] text-amber-100' : 'border-white/[0.07] text-white/40'}`}>Warnings {warningCount}/3</span>
-            <button onClick={() => { stopRecording(); cancelSpeech(); setExitModal(true); }} disabled={ending} className="rounded-full border border-white/10 px-4 py-2 text-xs font-semibold text-white/60 hover:border-white/25 hover:text-white disabled:opacity-40">Exit Interview</button>
+            <button onClick={openExitModal} disabled={ending} className="rounded-full border border-rose-200/20 bg-rose-200/[0.06] px-4 py-2 text-xs font-semibold text-rose-100/85 transition hover:border-rose-200/40 hover:bg-rose-200/10 hover:text-white disabled:opacity-40">End &amp; Submit Interview</button>
           </div>
         </div>
       </header>
@@ -434,10 +515,11 @@ const InterviewRunner = () => {
                 <p className="mt-1 text-xs text-white/40">{formatTime(recordingSeconds)} recorded · saved in this tab until submitted</p>
                 <button onClick={() => { setAudioBlobs((current) => { const next = { ...current }; delete next[questionIndex]; return next; }); updateDraft('audioBlob', null); setRecordingSeconds(0); setErrorMessage(''); }} className="mt-4 text-xs text-teal-200/70 hover:text-teal-100">Record again</button>
               </> : <>
-                <button onClick={recording ? stopRecording : startRecording} disabled={speaking || submitting || ending} className={`group flex h-20 w-20 items-center justify-center rounded-full border transition-all disabled:cursor-not-allowed disabled:opacity-40 ${recording ? 'border-rose-300/50 bg-rose-400/15 text-rose-200 shadow-[0_0_35px_rgba(251,113,133,.18)]' : 'border-teal-200/20 bg-teal-300/10 text-teal-100 hover:border-teal-200/50 hover:bg-teal-300/20'}`} aria-label={recording ? 'Stop recording' : 'Start recording'}>
+                <button onClick={recording ? stopRecording : startRecording} disabled={speaking || submitting || ending || micStatus !== 'granted'} className={`group flex h-20 w-20 items-center justify-center rounded-full border transition-all disabled:cursor-not-allowed disabled:opacity-40 ${recording ? 'border-rose-300/50 bg-rose-400/15 text-rose-200 shadow-[0_0_35px_rgba(251,113,133,.18)]' : 'border-teal-200/20 bg-teal-300/10 text-teal-100 hover:border-teal-200/50 hover:bg-teal-300/20'}`} aria-label={recording ? 'Stop recording' : 'Start recording'}>
                   {recording ? <span className="h-5 w-5 rounded-md bg-rose-300" /> : <MicIcon />}
                 </button>
-                <p className="mt-4 text-sm font-semibold text-white/80">{recording ? 'Listening…' : speaking ? 'Wait until the question finishes' : 'Tap to answer by voice'}</p>
+                <p className="mt-4 text-sm font-semibold text-white/80">{recording ? 'Listening…' : speaking ? 'Wait until the question finishes' : micStatus === 'granted' ? 'Tap to answer by voice' : 'Microphone unavailable. Use Text or Code, or check microphone access.'}</p>
+                {micStatus !== 'granted' && <button onClick={checkMicrophone} disabled={checkingMic} className="mt-2 text-xs text-teal-200/70 underline underline-offset-2 disabled:opacity-40">{checkingMic ? 'Checking microphone…' : 'Retry microphone check'}</button>}
                 <p className={`mt-1 font-mono text-sm ${recording ? 'text-rose-200' : 'text-white/35'}`}>{formatTime(recordingSeconds)} <span className="font-sans text-[10px] text-white/25">/ 03:00</span></p>
                 {recording && <button onClick={stopRecording} className="mt-3 rounded-full border border-white/10 px-4 py-2 text-xs text-white/55 hover:text-white">Stop recording</button>}
               </>}
@@ -460,14 +542,15 @@ const InterviewRunner = () => {
               {errorMessage ? <p role="alert" className="text-rose-200">{errorMessage} {errorMessage.toLowerCase().includes('microphone') && <button onClick={startRecording} className="ml-1 underline underline-offset-2">Retry</button>}</p> : answerMessage ? <p className="text-teal-200">{answerMessage}</p> : currentQuestion.status === 'failed' ? <p className="text-amber-200">{currentQuestion.failureMessage || 'Your voice answer could not be processed. Please record it again.'}</p> : <p className="text-white/35">You can combine voice, text, and code for one answer.</p>}
             </div>
             <div className="flex shrink-0 items-center gap-3">
-              <button onClick={() => submitCurrentAnswer(true)} disabled={submitting || ending} className="rounded-full px-4 py-2.5 text-xs font-semibold text-white/50 hover:text-white disabled:opacity-35">Skip question</button>
+              <button onClick={() => openActionModal('skip')} disabled={submitting || ending} className="rounded-full px-4 py-2.5 text-xs font-semibold text-white/50 hover:text-white disabled:opacity-35">Skip question</button>
               <button onClick={() => submitCurrentAnswer(false)} disabled={submitting || ending || recording || speaking} className="min-w-36 rounded-full bg-gradient-to-r from-teal-300 to-indigo-400 px-5 py-2.5 text-xs font-bold text-[#050509] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45">{submitting ? 'Submitting…' : isLastQuestion ? 'Submit interview' : 'Submit answer'}</button>
             </div>
           </div>
         </section>
       </main>
-      {warningModal && <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 px-4 py-6 backdrop-blur-sm"><section role="alertdialog" aria-modal="true" aria-labelledby="tab-warning-title" className="w-full max-w-md rounded-3xl border border-amber-200/20 bg-[#111521] p-6 shadow-[0_24px_100px_rgba(0,0,0,.7)] sm:p-8"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-300/10 text-amber-200"><WarningIcon /></div><h2 id="tab-warning-title" className="mt-5 text-center text-xl font-bold">{warningModal.final ? 'Final warning' : 'Tab switch detected'}</h2><p className="mt-3 text-center text-sm leading-6 text-white/65">{warningModal.final ? 'Tab switch detected (3 of 3). Switching tabs during the interview is treated as cheating. Your interview is ending and the report will open automatically.' : `Tab switch detected (${warningModal.count} of 3). Switching tabs during the interview is treated as cheating. After 3 warnings your interview will end automatically.`}</p><div className="mt-6 flex justify-center">{warningModal.final ? <button onClick={finishSession} disabled={ending} className="rounded-full bg-amber-200 px-5 py-3 text-xs font-bold text-[#15110a] disabled:opacity-50">Finish and view report</button> : <button onClick={() => setWarningModal(null)} className="rounded-full bg-amber-200 px-5 py-3 text-xs font-bold text-[#15110a]">I understand, continue</button>}</div></section></div>}
-      {exitModal && <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 px-4 py-6 backdrop-blur-sm"><section role="dialog" aria-modal="true" aria-labelledby="exit-interview-title" className="w-full max-w-lg rounded-3xl border border-white/10 bg-[#111521] p-6 shadow-[0_24px_100px_rgba(0,0,0,.7)] sm:p-8"><h2 id="exit-interview-title" className="text-xl font-bold">Exit interview?</h2><p className="mt-2 text-sm leading-6 text-white/55">Submitted answers are saved. Unsaved text and code drafts remain available if you resume on this device.</p><div className="mt-6 grid gap-3"><button onClick={exitToDashboard} className="rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-left text-sm font-semibold text-white/85 hover:border-teal-200/25"><span className="block">Exit to dashboard</span><span className="mt-1 block text-xs font-normal text-white/45">Save progress and resume later</span></button><button onClick={finishSession} disabled={ending} className="rounded-2xl bg-gradient-to-r from-teal-300 to-indigo-400 px-4 py-3 text-left text-sm font-bold text-[#050509] disabled:opacity-50">Submit interview and view report</button><button onClick={() => setExitModal(false)} className="rounded-full px-4 py-2 text-xs font-semibold text-white/50 hover:text-white">Cancel</button></div></section></div>}
+      {warningModal && <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 px-4 py-6 backdrop-blur-sm"><section role="alertdialog" aria-modal="true" aria-labelledby="tab-warning-title" className="w-full max-w-md rounded-3xl border border-amber-200/20 bg-[#111521] p-6 shadow-[0_24px_100px_rgba(0,0,0,.7)] sm:p-8"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-300/10 text-amber-200"><WarningIcon /></div><h2 id="tab-warning-title" className="mt-5 text-center text-xl font-bold">{warningModal.final ? 'Final warning' : 'Tab switch detected'}</h2><p className="mt-3 text-center text-sm leading-6 text-white/65">{warningModal.final ? 'Tab switch detected (3 of 3). Switching tabs during the interview is treated as cheating. Your interview is ending and the report will open automatically.' : `Tab switch detected (${warningModal.count} of 3). Switching tabs during the interview is treated as cheating. After 3 warnings your interview will end automatically.`}</p><div className="mt-6 flex justify-center">{warningModal.final ? <button onClick={finishSession} disabled={ending} className="rounded-full bg-amber-200 px-5 py-3 text-xs font-bold text-[#15110a] disabled:opacity-50">Finish and view report</button> : <button onClick={closeWarningModal} className="rounded-full bg-amber-200 px-5 py-3 text-xs font-bold text-[#15110a]">I understand, continue</button>}</div></section></div>}
+      {exitModal && <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 px-4 py-6 backdrop-blur-sm"><section role="dialog" aria-modal="true" aria-labelledby="exit-interview-title" className="w-full max-w-lg rounded-3xl border border-white/10 bg-[#111521] p-6 shadow-[0_24px_100px_rgba(0,0,0,.7)] sm:p-8"><p className="text-[10px] font-bold uppercase tracking-[.2em] text-teal-200/65">Interview progress</p><h2 id="exit-interview-title" className="mt-2 text-xl font-bold">End this interview?</h2><p className="mt-2 text-sm leading-6 text-white/55">{answeredCount} of {questions.length} questions answered · {remainingCount} remaining. Unanswered questions will be marked skipped and won’t affect your score.</p><div className="mt-6 grid gap-3"><button onClick={finishSession} disabled={ending} className="rounded-2xl bg-gradient-to-r from-teal-300 to-indigo-400 px-4 py-3 text-left text-sm font-bold text-[#050509] disabled:opacity-50"><span className="block">{ending ? 'Submitting…' : 'Submit interview and view report'}</span><span className="mt-1 block text-xs font-medium text-[#101322]/70">Finish now and open your report</span></button><button onClick={exitToDashboard} disabled={ending} className="rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-left text-sm font-semibold text-white/85 hover:border-teal-200/25 disabled:opacity-50"><span className="block">Exit to dashboard (resume later)</span><span className="mt-1 block text-xs font-normal text-white/45">Keep submitted answers and drafts available</span></button><button onClick={closeExitModal} disabled={ending} className="rounded-full px-4 py-2 text-xs font-semibold text-white/50 hover:text-white">Cancel</button></div></section></div>}
+      {actionModal && <div className="fixed inset-0 z-[115] flex items-center justify-center bg-black/75 px-4 py-6 backdrop-blur-sm"><section role="alertdialog" aria-modal="true" aria-labelledby="skip-question-title" className="w-full max-w-md rounded-3xl border border-white/10 bg-[#111521] p-6 shadow-[0_24px_100px_rgba(0,0,0,.7)] sm:p-8"><h2 id="skip-question-title" className="text-xl font-bold">{actionModal === 'empty' ? 'Submit without an answer?' : 'Skip this question?'}</h2><p className="mt-3 text-sm leading-6 text-white/55">This question will be marked not answered and will not count against your score. You can continue to the next question.</p><div className="mt-6 flex justify-end gap-3"><button onClick={closeActionModal} className="rounded-full border border-white/10 px-4 py-2.5 text-xs font-semibold text-white/55 hover:text-white">Keep working</button><button onClick={confirmSkip} className="rounded-full bg-gradient-to-r from-teal-300 to-indigo-400 px-5 py-2.5 text-xs font-bold text-[#050509]">Skip question</button></div></section></div>}
     </div>
   );
 };

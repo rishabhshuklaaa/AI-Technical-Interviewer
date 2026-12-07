@@ -485,6 +485,24 @@ const endSession = asyncHandler(async (req, res) => {
         return res.status(202).json({ message: 'Session finalization is already in progress.', sessionId, status: 'finalizing' });
     }
 
+    const unansweredIds = session.questions
+        .filter((question) => !question.isSubmitted)
+        .map((question) => question._id);
+    if (unansweredIds.length) {
+        await Session.updateOne(
+            { _id: sessionId, user: userId },
+            { $set: {
+                'questions.$[unanswered].status': 'skipped',
+                'questions.$[unanswered].isSubmitted': true,
+                'questions.$[unanswered].failureMessage': '',
+            } },
+            { arrayFilters: [{ 'unanswered.isSubmitted': { $ne: true } }] }
+        );
+        unansweredIds.forEach((questionId) => {
+            queueForSession(sessionId, () => processEvaluation(sessionId, questionId, null, 0, req.app.get('io'), userId));
+        });
+    }
+
     const completed = await Session.findByIdAndUpdate(sessionId, {
         $set: {
             status: 'finalizing',
